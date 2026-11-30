@@ -127,6 +127,7 @@ func cloneSubRepos(dir string) error {
 			args = append(args, "--branch", branch)
 		}
 		args = append(args, "--", strings.TrimSpace(cfg.URL), targets[i])
+		fmt.Println()
 		cmd := exec.CommandContext(context.Background(), "git", args...)
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
@@ -155,6 +156,7 @@ func FetchConfigData(force bool, gitURL string) {
 		"gitUrl": gitURL,
 		"dir":    dir,
 	})
+	fmt.Println()
 	utils.RunCmd(command)
 	if err := cloneSubRepos(dir); err != nil {
 		log.Fatalf("Failed to clone sub-repos from repos.yaml: %v", err)
