@@ -27,6 +27,7 @@ var rootCmd = &cobra.Command{
 
 // commandConfigs are the functions registering all subcommands of icon.
 var commandConfigs = []func(*cobra.Command){
+	ai.ConfigAgentsCmd,
 	ai.ConfigPyTorchCmd,
 	bigdata.ConfigArrowDBCmd,
 	bigdata.ConfigSparkCmd,

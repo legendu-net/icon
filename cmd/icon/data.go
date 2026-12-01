@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,11 +17,19 @@ import (
 	"legendu.net/icon/utils"
 )
 
-const GitURL = "https://github.com/legendu-net/icon-data.git"
+const (
+	GitURL         = "https://github.com/legendu-net/icon-data.git"
+	defaultDataDir = "~/.config/icon-data"
+	dirPerm        = 0o700
+)
+
+// ErrRepoNotFound is returned when a requested repo name is not present in repos.yaml.
+var ErrRepoNotFound = errors.New("repo not found in repos.yaml")
 
 type repoConfig struct {
 	URL    string `yaml:"url"`
 	Branch string `yaml:"branch"`
+	Dest   string `yaml:"dest"`
 }
 
 func isWithinBase(baseDir, path string, allowEqual bool) bool {
@@ -34,15 +43,7 @@ func isWithinBase(baseDir, path string, allowEqual bool) bool {
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
-func resolveSubRepoTarget(baseDir, name string, cfg repoConfig) (string, error) {
-	if name == "" || filepath.IsAbs(name) {
-		return "", fmt.Errorf("invalid repo target path %q", name)
-	}
-	dst := filepath.Join(baseDir, name)
-	if !isWithinBase(baseDir, dst, false) {
-		return "", fmt.Errorf("repo target path %q escapes %s", name, baseDir)
-	}
-
+func resolveWithinRoot(root, dst, label string) (string, error) {
 	ancestor := dst
 	for {
 		_, statErr := os.Lstat(ancestor)
@@ -50,7 +51,7 @@ func resolveSubRepoTarget(baseDir, name string, cfg repoConfig) (string, error) 
 			break
 		}
 		if !errors.Is(statErr, os.ErrNotExist) {
-			return "", fmt.Errorf("checking repo target path %q: %w", name, statErr)
+			return "", fmt.Errorf("checking repo target path %q: %w", label, statErr)
 		}
 		parent := filepath.Dir(ancestor)
 		if parent == ancestor {
@@ -60,129 +61,358 @@ func resolveSubRepoTarget(baseDir, name string, cfg repoConfig) (string, error) 
 	}
 	resolvedAncestor, err := filepath.EvalSymlinks(ancestor)
 	if err != nil {
-		return "", fmt.Errorf("resolving repo target path %q: %w", name, err)
+		return "", fmt.Errorf("resolving repo target path %q: %w", label, err)
 	}
-	if !isWithinBase(baseDir, resolvedAncestor, true) {
-		return "", fmt.Errorf("repo target path %q escapes %s via symlink", name, baseDir)
+	relFromAncestor, err := filepath.Rel(ancestor, dst)
+	if err != nil {
+		return "", fmt.Errorf("resolving repo target path %q: %w", label, err)
 	}
-
-	url := strings.TrimSpace(cfg.URL)
-	if url == "" {
-		return "", fmt.Errorf("repo %q is missing a url", name)
+	resolvedDst := filepath.Join(resolvedAncestor, relFromAncestor)
+	if !isWithinBase(root, resolvedDst, false) {
+		return "", fmt.Errorf("repo target path %q escapes %s", label, root)
 	}
-	if strings.HasPrefix(url, "-") {
-		return "", fmt.Errorf("repo %q has invalid url %q", name, cfg.URL)
-	}
-	if strings.HasPrefix(strings.TrimSpace(cfg.Branch), "-") {
-		return "", fmt.Errorf("repo %q has invalid branch %q", name, cfg.Branch)
-	}
-	return dst, nil
+	return resolvedDst, nil
 }
 
-func cloneSubRepos(dir string) error {
+func validateRepoURLAndBranch(name string, cfg repoConfig) error {
+	repoURL := strings.TrimSpace(cfg.URL)
+	if repoURL == "" {
+		return fmt.Errorf("repo %q is missing a url", name)
+	}
+	if strings.HasPrefix(repoURL, "-") {
+		return fmt.Errorf("repo %q has invalid url %q", name, cfg.URL)
+	}
+	if strings.HasPrefix(strings.TrimSpace(cfg.Branch), "-") {
+		return fmt.Errorf("repo %q has invalid branch %q", name, cfg.Branch)
+	}
+	return nil
+}
+
+func resolveSubRepoTarget(baseDir, name string, cfg repoConfig) (string, error) {
+	if name == "" {
+		return "", fmt.Errorf("invalid repo target path %q", name)
+	}
+	if err := validateRepoURLAndBranch(name, cfg); err != nil {
+		return "", err
+	}
+
+	dest := strings.TrimSpace(cfg.Dest)
+	if dest == "" {
+		if filepath.IsAbs(name) {
+			return "", fmt.Errorf("invalid repo target path %q", name)
+		}
+		dst := filepath.Join(baseDir, name)
+		if !isWithinBase(baseDir, dst, false) {
+			return "", fmt.Errorf("repo target path %q escapes %s", name, baseDir)
+		}
+		return resolveWithinRoot(baseDir, dst, name)
+	}
+
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("resolving home directory: %w", err)
+	}
+	resolvedHome, err := filepath.EvalSymlinks(homeDir)
+	if err != nil {
+		return "", fmt.Errorf("resolving home directory %s: %w", homeDir, err)
+	}
+	dst := filepath.Clean(utils.NormalizePath(dest))
+	if !filepath.IsAbs(dst) {
+		return "", fmt.Errorf("repo %q dest %q must be an absolute path or start with ~/", name, cfg.Dest)
+	}
+	resolvedDst, err := resolveWithinRoot(resolvedHome, dst, cfg.Dest)
+	if err != nil {
+		return "", err
+	}
+	if isWithinBase(resolvedDst, baseDir, true) {
+		return "", fmt.Errorf("repo %q dest %q must not equal or contain %s", name, cfg.Dest, baseDir)
+	}
+	return resolvedDst, nil
+}
+
+func runGitCmd(args ...string) error {
+	cmd := exec.CommandContext(context.Background(), "git", args...)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
+}
+
+func cloneRepoFresh(repoURL, branch, dst string, privateDir bool) error {
+	if privateDir {
+		if err := os.MkdirAll(dst, dirPerm); err != nil {
+			return fmt.Errorf("creating directory %s: %w", dst, err)
+		}
+	} else if err := os.MkdirAll(filepath.Dir(dst), dirPerm); err != nil {
+		return fmt.Errorf("creating parent directory for %s: %w", dst, err)
+	}
+	args := []string{"clone"}
+	if branch != "" {
+		args = append(args, "--branch", branch)
+	}
+	args = append(args, "--", repoURL, dst)
+	fmt.Println()
+	return runGitCmd(args...)
+}
+
+// canonicalRepoURL normalizes SSH and HTTPS URLs pointing to the same remote repository
+// (e.g. git@github.com:org/repo.git and https://github.com/org/repo) to a comparable key,
+// so in-place sync does not overwrite a user's SSH remote with HTTPS.
+// Local filesystem paths are returned cleaned as-is.
+func canonicalRepoURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if !strings.Contains(s, "://") {
+		if colon := strings.IndexByte(s, ':'); colon > 0 && !strings.ContainsAny(s[:colon], `/\`) {
+			host := s[:colon]
+			if at := strings.LastIndexByte(host, '@'); at >= 0 {
+				host = host[at+1:]
+			}
+			repoPath := strings.TrimPrefix(s[colon+1:], "/")
+			repoPath = strings.TrimSuffix(strings.TrimSuffix(repoPath, "/"), ".git")
+			return strings.ToLower(host) + "/" + repoPath
+		}
+		return filepath.Clean(s)
+	}
+	parsed, err := url.Parse(s)
+	if err != nil || parsed.Hostname() == "" {
+		return s
+	}
+	repoPath := strings.TrimPrefix(parsed.Path, "/")
+	repoPath = strings.TrimSuffix(strings.TrimSuffix(repoPath, "/"), ".git")
+	return strings.ToLower(parsed.Hostname()) + "/" + repoPath
+}
+
+func syncExistingRepo(repoURL, branch, dst string) error {
+	out, err := exec.CommandContext(context.Background(), "git", "-C", dst, "remote", "get-url", "origin").Output()
+	if err != nil {
+		return fmt.Errorf("getting origin remote URL for %s: %w", dst, err)
+	}
+	currentURL := strings.TrimSpace(string(out))
+	if canonicalRepoURL(currentURL) != canonicalRepoURL(repoURL) {
+		if err = runGitCmd("-C", dst, "remote", "set-url", "origin", repoURL); err != nil {
+			return fmt.Errorf("updating origin remote URL for %s: %w", dst, err)
+		}
+	}
+
+	fmt.Println()
+	if branch != "" {
+		refspec := fmt.Sprintf("+refs/heads/%s:refs/remotes/origin/%s", branch, branch)
+		if err = runGitCmd("-C", dst, "fetch", "origin", refspec); err != nil {
+			return fmt.Errorf("fetching branch %s in %s: %w", branch, dst, err)
+		}
+		if err = runGitCmd("-C", dst, "checkout", "-B", branch, "origin/"+branch); err != nil {
+			return fmt.Errorf("checking out branch %s in %s: %w", branch, dst, err)
+		}
+		return nil
+	}
+
+	if err = runGitCmd("-C", dst, "fetch", "origin"); err != nil {
+		return fmt.Errorf("fetching origin in %s: %w", dst, err)
+	}
+	if err = runGitCmd("-C", dst, "remote", "set-head", "origin", "-a"); err != nil {
+		return fmt.Errorf("updating origin/HEAD in %s: %w", dst, err)
+	}
+	if err = runGitCmd("-C", dst, "reset", "--hard", "origin/HEAD"); err != nil {
+		return fmt.Errorf("resetting %s to origin/HEAD: %w", dst, err)
+	}
+	return nil
+}
+
+// SyncRepo clones or updates a git repository at dst in place without running git clean.
+// When force is true and dst exists, dst is backed up and cloned fresh.
+func SyncRepo(repoURL, branch, dst string, force bool) error {
+	return syncRepoWithMode(repoURL, branch, dst, force, false)
+}
+
+func syncRepoWithMode(repoURL, branch, dst string, force, privateDir bool) error {
+	repoURL = strings.TrimSpace(repoURL)
+	branch = strings.TrimSpace(branch)
+	if repoURL == "" || strings.HasPrefix(repoURL, "-") {
+		return fmt.Errorf("invalid repo url %q", repoURL)
+	}
+	if strings.HasPrefix(branch, "-") {
+		return fmt.Errorf("invalid repo branch %q", branch)
+	}
+	dst = filepath.Clean(utils.NormalizePath(dst))
+
+	_, statErr := os.Lstat(dst)
+	if errors.Is(statErr, os.ErrNotExist) {
+		return cloneRepoFresh(repoURL, branch, dst, privateDir)
+	}
+	if statErr != nil {
+		return fmt.Errorf("checking %s: %w", dst, statErr)
+	}
+
+	if force {
+		utils.Backup(dst, "")
+		return cloneRepoFresh(repoURL, branch, dst, privateDir)
+	}
+
+	if _, gitErr := os.Stat(filepath.Join(dst, ".git")); gitErr != nil {
+		if errors.Is(gitErr, os.ErrNotExist) {
+			return fmt.Errorf(
+				"%s already exists and is not a git repository; pass --force to back it up and clone fresh, or migrate it manually",
+				dst,
+			)
+		}
+		return fmt.Errorf("checking git directory in %s: %w", dst, gitErr)
+	}
+
+	return syncExistingRepo(repoURL, branch, dst)
+}
+
+func selectRepoNames(repos map[string]repoConfig, filterNames []string, includeExternal bool) ([]string, error) {
+	if len(filterNames) == 0 {
+		names := make([]string, 0, len(repos))
+		for name, cfg := range repos {
+			if !includeExternal && strings.TrimSpace(cfg.Dest) != "" {
+				continue
+			}
+			names = append(names, name)
+		}
+		slices.Sort(names)
+		return names, nil
+	}
+
+	names := make([]string, 0, len(filterNames))
+	seen := make(map[string]struct{}, len(filterNames))
+	for _, name := range filterNames {
+		if _, ok := repos[name]; !ok {
+			return nil, fmt.Errorf("%w: %s", ErrRepoNotFound, name)
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		names = append(names, name)
+	}
+	return names, nil
+}
+
+func syncSubRepos(dir string, force bool, filterNames []string, includeExternal bool) ([]string, error) {
 	baseDir := filepath.Clean(utils.NormalizePath(dir))
 	manifestPath := filepath.Join(baseDir, "repos.yaml")
 	content, err := os.ReadFile(manifestPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil
+			if len(filterNames) > 0 {
+				return nil, fmt.Errorf("%w: %s", ErrRepoNotFound, filterNames[0])
+			}
+			return nil, nil
 		}
-		return fmt.Errorf("reading %s: %w", manifestPath, err)
+		return nil, fmt.Errorf("reading %s: %w", manifestPath, err)
 	}
 
 	resolvedBaseDir, err := filepath.EvalSymlinks(baseDir)
 	if err != nil {
-		return fmt.Errorf("resolving %s: %w", baseDir, err)
+		return nil, fmt.Errorf("resolving %s: %w", baseDir, err)
 	}
 
 	var repos map[string]repoConfig
-	if err := yaml.Unmarshal(content, &repos); err != nil {
-		return fmt.Errorf("parsing %s: %w", manifestPath, err)
+	if err = yaml.Unmarshal(content, &repos); err != nil {
+		return nil, fmt.Errorf("parsing %s: %w", manifestPath, err)
 	}
 
-	names := make([]string, 0, len(repos))
-	for name := range repos {
-		names = append(names, name)
+	names, err := selectRepoNames(repos, filterNames, includeExternal)
+	if err != nil {
+		return nil, err
 	}
-	slices.Sort(names)
 
 	targets := make([]string, len(names))
-	seen := make(map[string]struct{}, len(names))
 	for i, name := range names {
 		dst, resolveErr := resolveSubRepoTarget(resolvedBaseDir, name, repos[name])
 		if resolveErr != nil {
-			return resolveErr
+			return nil, resolveErr
 		}
-		if _, exists := seen[dst]; exists {
-			return fmt.Errorf("duplicate repo target path %q", name)
+		for j := range i {
+			if isWithinBase(targets[j], dst, true) || isWithinBase(dst, targets[j], true) {
+				return nil, fmt.Errorf("overlapping repo target paths for %q and %q", names[j], name)
+			}
 		}
-		seen[dst] = struct{}{}
 		targets[i] = dst
 	}
 
 	for i, name := range names {
 		cfg := repos[name]
-		args := []string{"clone"}
-		if branch := strings.TrimSpace(cfg.Branch); branch != "" {
-			args = append(args, "--branch", branch)
-		}
-		args = append(args, "--", strings.TrimSpace(cfg.URL), targets[i])
-		fmt.Println()
-		cmd := exec.CommandContext(context.Background(), "git", args...)
-		cmd.Stdout = os.Stdout
-		cmd.Stderr = os.Stderr
-		if err := cmd.Run(); err != nil {
-			return fmt.Errorf("cloning %s (%s): %w", name, cfg.URL, err)
+		if err = SyncRepo(cfg.URL, cfg.Branch, targets[i], force); err != nil {
+			return nil, fmt.Errorf("syncing %s (%s): %w", name, cfg.URL, err)
 		}
 	}
-	return nil
+	return targets, nil
 }
 
-func FetchConfigData(force bool, gitURL string) {
-	if gitURL == "" {
-		gitURL = GitURL
+// SyncNamedRepo syncs a single named repository entry from ~/.config/icon-data/repos.yaml
+// and returns the resolved destination path.
+func SyncNamedRepo(name string, force bool) (string, error) {
+	targets, err := syncSubRepos(defaultDataDir, force, []string{name}, true)
+	if err != nil {
+		return "", err
 	}
-
-	dir := "~/.config/icon-data"
-	if !force && utils.ExistsDir(dir+"/.git") {
-		fmt.Printf("Using existing data in %s.\n", dir)
-		return
+	if len(targets) == 0 {
+		return "", fmt.Errorf("%w: %s", ErrRepoNotFound, name)
 	}
+	return targets[0], nil
+}
 
-	utils.Backup(dir, "")
-	utils.MkdirAll(dir, "700")
-
-	command := utils.Format(`git clone {gitUrl} {dir}`, map[string]string{
-		"gitUrl": gitURL,
-		"dir":    dir,
-	})
-	fmt.Println()
-	utils.RunCmd(command)
-	if err := cloneSubRepos(dir); err != nil {
-		log.Fatalf("Failed to clone sub-repos from repos.yaml: %v", err)
-	}
-	fmt.Printf("Data for icon has been pulled into %s.\n", dir)
-
+func chmodSSHConfig(dir string) {
 	sshConfig := filepath.Join(dir, "ssh", "client", "config")
 	if utils.ExistsFile(sshConfig) {
 		utils.Chmod600(sshConfig)
 	}
 }
 
-// Pull data for icon from GitHub into ~/.config/icon-data.
-func data(cmd *cobra.Command, _ []string) {
-	FetchConfigData(utils.GetBoolFlag(cmd, "force"), utils.GetStringFlag(cmd, "git-url"))
+func syncConfigData(dir, gitURL string, parentForce, subForce, includeExternal bool, names []string) error {
+	if gitURL == "" {
+		gitURL = GitURL
+	}
+	if err := syncRepoWithMode(gitURL, "", dir, parentForce, true); err != nil {
+		if subForce && !parentForce {
+			return fmt.Errorf("syncing icon-data (run `icon data --force` without repo names to re-clone %s): %w", dir, err)
+		}
+		return fmt.Errorf("syncing icon-data: %w", err)
+	}
+	if err := os.Chmod(utils.NormalizePath(dir), dirPerm); err != nil {
+		return fmt.Errorf("setting permissions on %s: %w", dir, err)
+	}
+	chmodSSHConfig(dir)
+	if _, err := syncSubRepos(dir, subForce, names, includeExternal); err != nil {
+		return fmt.Errorf("syncing sub-repos from repos.yaml: %w", err)
+	}
+	fmt.Printf("Data for icon has been synced into %s.\n", dir)
+	return nil
+}
+
+func FetchConfigData(force bool, gitURL string) {
+	dir := defaultDataDir
+	if !force && utils.ExistsDir(filepath.Join(dir, ".git")) {
+		fmt.Printf("Using existing data in %s.\n", dir)
+		return
+	}
+	parentForce := force || utils.ExistsPath(dir)
+	if err := syncConfigData(dir, gitURL, parentForce, force, false, nil); err != nil {
+		log.Fatalf("Failed to sync icon data: %v", err)
+	}
+}
+
+// Pull or sync data for icon from GitHub into ~/.config/icon-data.
+func data(cmd *cobra.Command, args []string) {
+	force := utils.GetBoolFlag(cmd, "force")
+	// When specific repo names are given with --force, only force-reclone those sub-repos
+	// so other in-tree sub-repos under ~/.config/icon-data are not wiped out.
+	parentForce := force && len(args) == 0
+	if err := syncConfigData(defaultDataDir, utils.GetStringFlag(cmd, "git-url"), parentForce, force, true, args); err != nil {
+		log.Fatalf("Failed to sync icon data: %v", err)
+	}
 }
 
 var dataCmd = &cobra.Command{
-	Use:     "data",
+	Use:     "data [name...]",
 	Aliases: []string{"d"},
-	Short:   "Pull data for icon from GitHub into ~/.config/icon-data.",
+	Short:   "Pull or sync data for icon from GitHub into ~/.config/icon-data.",
 	Run:     data,
 }
 
 func ConfigDataCmd(rootCmd *cobra.Command) {
 	dataCmd.Flags().StringP("git-url", "g", GitURL, "The Git repo URL for icon-data.")
-	dataCmd.Flags().Bool("force", false, "Force pulling data if it alreay exists.")
+	dataCmd.Flags().Bool("force", false, "Force backing up and cloning fresh if data already exists.")
 	rootCmd.AddCommand(dataCmd)
 }

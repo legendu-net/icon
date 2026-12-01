@@ -6,3 +6,4 @@ icon_linux_amd64
 .claude_task/
 /.agents/skills/add-icon-app
 /.agents/skills/extract-icon-config
+/.claude/skills
