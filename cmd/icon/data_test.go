@@ -607,3 +607,179 @@ beta:
 		t.Fatalf("expected sibling beta to be preserved after `icon data --force alpha`: %v", err)
 	}
 }
+
+func TestSetTree_MissingPath(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "does-not-exist")
+	if err := SetTreeReadOnly(missing); err != nil {
+		t.Fatalf("SetTreeReadOnly on missing path failed: %v", err)
+	}
+	if err := SetTreeWritable(missing); err != nil {
+		t.Fatalf("SetTreeWritable on missing path failed: %v", err)
+	}
+}
+
+func assertTreeMode(t *testing.T, paths []string, readOnly bool) {
+	t.Helper()
+	for _, p := range paths {
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatalf("stat %s: %v", p, err)
+		}
+		if readOnly && info.Mode().Perm()&allWriteBits != 0 {
+			t.Fatalf("expected %s to be read-only, got mode %o", p, info.Mode().Perm())
+		}
+		if !readOnly && info.Mode().Perm()&ownerWriteBit == 0 {
+			t.Fatalf("expected %s to be writable, got mode %o", p, info.Mode().Perm())
+		}
+	}
+}
+
+func TestSetTreeReadOnlyAndWritable_SkipsSymlinks(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "skills")
+	nestedDir := filepath.Join(root, "my-skill", "scripts")
+	if err := os.MkdirAll(nestedDir, 0o700); err != nil {
+		t.Fatalf("mkdir nestedDir: %v", err)
+	}
+	t.Cleanup(func() { _ = SetTreeWritable(root) })
+
+	nestedFile := filepath.Join(nestedDir, "run.sh")
+	if err := os.WriteFile(nestedFile, []byte("#!/bin/sh\n"), 0o600); err != nil {
+		t.Fatalf("write nestedFile: %v", err)
+	}
+
+	// External symlink target must NOT have its permissions modified.
+	outsideTarget := filepath.Join(t.TempDir(), "external.txt")
+	if err := os.WriteFile(outsideTarget, []byte("mutable\n"), 0o600); err != nil {
+		t.Fatalf("write outsideTarget: %v", err)
+	}
+	if err := os.Symlink(outsideTarget, filepath.Join(root, "ext-link")); err != nil {
+		t.Fatalf("create symlink: %v", err)
+	}
+
+	if err := SetTreeReadOnly(root); err != nil {
+		t.Fatalf("SetTreeReadOnly failed: %v", err)
+	}
+	assertTreeMode(t, []string{root, nestedDir, nestedFile}, true)
+	assertTreeMode(t, []string{outsideTarget}, false)
+
+	if err := SetTreeWritable(root); err != nil {
+		t.Fatalf("SetTreeWritable failed: %v", err)
+	}
+	assertTreeMode(t, []string{root, nestedDir, nestedFile}, false)
+}
+
+func TestSyncRepo_InPlaceWithReadOnlySkillsDirs(t *testing.T) {
+	bareDir, workDir := createBareRepoWithWorktree(t, "v1")
+	for _, rel := range []string{
+		filepath.Join("skills", "alpha", "SKILL.md"),
+		filepath.Join("skills_proj", "icon", "beta", "SKILL.md"),
+	} {
+		full := filepath.Join(workDir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", full, err)
+		}
+		if err := os.WriteFile(full, []byte("v1\n"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", full, err)
+		}
+	}
+	runGit(t, workDir, "add", "skills", "skills_proj")
+	runGit(t, workDir, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "add skills")
+	runGit(t, workDir, "push", "origin", "main")
+
+	dst := filepath.Join(t.TempDir(), "agents")
+	t.Cleanup(func() {
+		_ = SetTreeWritable(filepath.Join(dst, "skills"))
+		_ = SetTreeWritable(filepath.Join(dst, "skills_proj"))
+	})
+
+	if err := SyncRepo(bareDir, "main", dst, false); err != nil {
+		t.Fatalf("initial SyncRepo failed: %v", err)
+	}
+	if err := SetTreeReadOnly(filepath.Join(dst, "skills")); err != nil {
+		t.Fatalf("lock skills: %v", err)
+	}
+	if err := SetTreeReadOnly(filepath.Join(dst, "skills_proj")); err != nil {
+		t.Fatalf("lock skills_proj: %v", err)
+	}
+
+	// Push an update to tracked files inside skills/ and skills_proj/.
+	for _, rel := range []string{
+		filepath.Join("skills", "alpha", "SKILL.md"),
+		filepath.Join("skills_proj", "icon", "beta", "SKILL.md"),
+	} {
+		if err := os.WriteFile(filepath.Join(workDir, rel), []byte("v2\n"), 0o600); err != nil {
+			t.Fatalf("update %s: %v", rel, err)
+		}
+	}
+	runGit(t, workDir, "add", "skills", "skills_proj")
+	runGit(t, workDir, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "update skills")
+	runGit(t, workDir, "push", "origin", "main")
+
+	if err := SyncRepo(bareDir, "main", dst, false); err != nil {
+		t.Fatalf("in-place SyncRepo on read-only skills failed: %v", err)
+	}
+
+	for _, rel := range []string{
+		filepath.Join("skills", "alpha", "SKILL.md"),
+		filepath.Join("skills_proj", "icon", "beta", "SKILL.md"),
+	} {
+		p := filepath.Join(dst, rel)
+		got, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("read %s: %v", p, err)
+		}
+		if strings.TrimSpace(string(got)) != "v2" {
+			t.Fatalf("expected v2 in %s, got %q", p, string(got))
+		}
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatalf("stat %s: %v", p, err)
+		}
+		if info.Mode().Perm()&allWriteBits != 0 {
+			t.Fatalf("expected %s to remain read-only after sync, got mode %o", p, info.Mode().Perm())
+		}
+	}
+}
+
+func TestSyncRepo_ForceWithReadOnlySkillsDirs(t *testing.T) {
+	bareDir, workDir := createBareRepoWithWorktree(t, "v1")
+	skillFile := filepath.Join(workDir, "skills", "alpha", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(skillFile), 0o700); err != nil {
+		t.Fatalf("mkdir %s: %v", skillFile, err)
+	}
+	if err := os.WriteFile(skillFile, []byte("v1\n"), 0o600); err != nil {
+		t.Fatalf("write %s: %v", skillFile, err)
+	}
+	runGit(t, workDir, "add", "skills")
+	runGit(t, workDir, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "add skill")
+	runGit(t, workDir, "push", "origin", "main")
+
+	dst := filepath.Join(t.TempDir(), "agents")
+	t.Cleanup(func() {
+		_ = SetTreeWritable(filepath.Join(dst, "skills"))
+		for _, b := range utils.ListBackups(dst) {
+			_ = SetTreeWritable(filepath.Join(b, "skills"))
+		}
+	})
+
+	if err := SyncRepo(bareDir, "main", dst, false); err != nil {
+		t.Fatalf("initial SyncRepo failed: %v", err)
+	}
+	if err := SetTreeReadOnly(filepath.Join(dst, "skills")); err != nil {
+		t.Fatalf("lock skills: %v", err)
+	}
+
+	if err := SyncRepo(bareDir, "main", dst, true); err != nil {
+		t.Fatalf("force SyncRepo on read-only skills failed: %v", err)
+	}
+
+	// Fresh clone must be re-locked read-only.
+	assertTreeMode(t, []string{filepath.Join(dst, "skills"), filepath.Join(dst, "skills", "alpha", "SKILL.md")}, true)
+
+	// Backup must exist and remain writable so PruneBackups can clean it up later.
+	backups := utils.ListBackups(dst)
+	if len(backups) != 1 {
+		t.Fatalf("expected 1 backup, got %d (%v)", len(backups), backups)
+	}
+	assertTreeMode(t, []string{filepath.Join(backups[0], "skills"), filepath.Join(backups[0], "skills", "alpha", "SKILL.md")}, false)
+}

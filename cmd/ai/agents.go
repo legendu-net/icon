@@ -181,6 +181,35 @@ func updateProjectSkills(reposDirs []string) error {
 	return nil
 }
 
+func setAgentSkillsReadOnly(agentsDir string, readOnly bool) error {
+	base := utils.NormalizePath(agentsDir)
+	for _, sub := range icon.ReadOnlySkillSubdirs() {
+		dir := filepath.Join(base, sub)
+		var err error
+		if readOnly {
+			err = icon.SetTreeReadOnly(dir)
+		} else {
+			err = icon.SetTreeWritable(dir)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func syncExternalSkillsWithLock(agentsDir string, skills []externalSkill, force bool, runAdd func(source string) error) (retErr error) {
+	if err := setAgentSkillsReadOnly(agentsDir, false); err != nil {
+		return err
+	}
+	defer func() {
+		if lockErr := setAgentSkillsReadOnly(agentsDir, true); lockErr != nil && retErr == nil {
+			retErr = lockErr
+		}
+	}()
+	return installExternalSkills(agentsDir, skills, force, runAdd)
+}
+
 func configAgents(force bool) error {
 	icon.FetchConfigData(false, "")
 	agentsDir, err := icon.SyncNamedRepo("agents", force)
@@ -195,7 +224,7 @@ func configAgents(force bool) error {
 	if err != nil {
 		return err
 	}
-	if installErr := installExternalSkills(agentsDir, cfg.ExternalSkills, force, nil); installErr != nil {
+	if installErr := syncExternalSkillsWithLock(agentsDir, cfg.ExternalSkills, force, nil); installErr != nil {
 		return installErr
 	}
 	return updateProjectSkills(cfg.ReposDirs)

@@ -1,11 +1,14 @@
 package ai
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"legendu.net/icon/cmd/icon"
 )
 
 func TestLoadAgentsConfig_MissingFile(t *testing.T) {
@@ -341,5 +344,80 @@ func TestUpdateProjectSkills_MissingAgentsifyBinary(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "agentsify") {
 		t.Fatalf("expected error mentioning agentsify, got: %v", err)
+	}
+}
+
+func TestSyncExternalSkillsWithLock_UnlocksDuringInstallAndRelocksAfter(t *testing.T) {
+	agentsDir := t.TempDir()
+	skillsDir := filepath.Join(agentsDir, "skills")
+	skillsProjDir := filepath.Join(agentsDir, "skills_proj")
+	t.Cleanup(func() {
+		_ = icon.SetTreeWritable(skillsDir)
+		_ = icon.SetTreeWritable(skillsProjDir)
+	})
+
+	existingFile := filepath.Join(skillsDir, "builtin", "SKILL.md")
+	projFile := filepath.Join(skillsProjDir, "icon", "demo", "SKILL.md")
+	for _, f := range []string{existingFile, projFile} {
+		if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
+			t.Fatalf("mkdir %s: %v", f, err)
+		}
+		if err := os.WriteFile(f, []byte("content\n"), 0o600); err != nil {
+			t.Fatalf("write %s: %v", f, err)
+		}
+	}
+
+	// Start with read-only skills and skills_proj.
+	if err := icon.SetTreeReadOnly(skillsDir); err != nil {
+		t.Fatalf("lock skillsDir: %v", err)
+	}
+	if err := icon.SetTreeReadOnly(skillsProjDir); err != nil {
+		t.Fatalf("lock skillsProjDir: %v", err)
+	}
+
+	skills := []externalSkill{
+		{Name: "new-skill", Source: "org/repo@new-skill"},
+	}
+
+	installedPath := filepath.Join(skillsDir, "new-skill", "SKILL.md")
+	fakeAdd := func(_ string) error {
+		// Verify skillsDir is writable while installing external skills.
+		if err := os.MkdirAll(filepath.Dir(installedPath), 0o700); err != nil {
+			return err
+		}
+		return os.WriteFile(installedPath, []byte("installed\n"), 0o600)
+	}
+
+	if err := syncExternalSkillsWithLock(agentsDir, skills, false, fakeAdd); err != nil {
+		t.Fatalf("syncExternalSkillsWithLock failed: %v", err)
+	}
+
+	// Both skills/ (including newly installed skill) and skills_proj/ must be read-only afterward.
+	for _, p := range []string{skillsDir, existingFile, installedPath, skillsProjDir, projFile} {
+		info, err := os.Stat(p)
+		if err != nil {
+			t.Fatalf("stat %s: %v", p, err)
+		}
+		if info.Mode().Perm()&0o222 != 0 {
+			t.Fatalf("expected %s to be read-only after install, got mode %o", p, info.Mode().Perm())
+		}
+	}
+
+	// Also verify re-lock happens on error paths via defer.
+	failErr := errors.New("boom")
+	err := syncExternalSkillsWithLock(agentsDir, skills, true, func(_ string) error {
+		return failErr
+	})
+	if !errors.Is(err, failErr) {
+		t.Fatalf("expected %v, got %v", failErr, err)
+	}
+	for _, p := range []string{skillsDir, skillsProjDir} {
+		info, statErr := os.Stat(p)
+		if statErr != nil {
+			t.Fatalf("stat %s after error: %v", p, statErr)
+		}
+		if info.Mode().Perm()&0o222 != 0 {
+			t.Fatalf("expected %s to be re-locked after error, got mode %o", p, info.Mode().Perm())
+		}
 	}
 }

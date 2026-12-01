@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/url"
 	"os"
@@ -18,9 +19,11 @@ import (
 )
 
 const (
-	GitURL         = "https://github.com/legendu-net/icon-data.git"
-	defaultDataDir = "~/.config/icon-data"
-	dirPerm        = 0o700
+	GitURL                     = "https://github.com/legendu-net/icon-data.git"
+	defaultDataDir             = "~/.config/icon-data"
+	dirPerm                    = 0o700
+	ownerWriteBit  fs.FileMode = 0o200
+	allWriteBits   fs.FileMode = 0o222
 )
 
 // ErrRepoNotFound is returned when a requested repo name is not present in repos.yaml.
@@ -217,13 +220,151 @@ func syncExistingRepo(repoURL, branch, dst string) error {
 	return nil
 }
 
+// SetTreeWritable recursively adds owner write permission (0200) to directories
+// top-down (before descending) and to regular files under root. Symlinks are skipped
+// so their targets are never modified. A missing root returns nil.
+func SetTreeWritable(root string) error {
+	root = utils.NormalizePath(root)
+	info, err := os.Lstat(root)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("stat %s: %w", root, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil
+	}
+	if !info.IsDir() {
+		if info.Mode().IsRegular() && info.Mode().Perm()&ownerWriteBit == 0 {
+			if err = os.Chmod(root, info.Mode().Perm()|ownerWriteBit); err != nil {
+				return fmt.Errorf("making %s writable: %w", root, err)
+			}
+		}
+		return nil
+	}
+
+	if info.Mode().Perm()&ownerWriteBit == 0 {
+		if err = os.Chmod(root, info.Mode().Perm()|ownerWriteBit); err != nil {
+			return fmt.Errorf("making directory %s writable: %w", root, err)
+		}
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return fmt.Errorf("reading %s: %w", root, err)
+	}
+	for _, entry := range entries {
+		if childErr := SetTreeWritable(filepath.Join(root, entry.Name())); childErr != nil {
+			return childErr
+		}
+	}
+	return nil
+}
+
+// SetTreeReadOnly recursively strips all write permissions (0222) from regular files
+// and directories bottom-up under root. Symlinks are skipped so their targets are
+// never modified. A missing root returns nil.
+func SetTreeReadOnly(root string) error {
+	root = utils.NormalizePath(root)
+	info, err := os.Lstat(root)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("stat %s: %w", root, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil
+	}
+	if !info.IsDir() {
+		if info.Mode().IsRegular() && info.Mode().Perm()&allWriteBits != 0 {
+			if err = os.Chmod(root, info.Mode().Perm()&^allWriteBits); err != nil {
+				return fmt.Errorf("making %s read-only: %w", root, err)
+			}
+		}
+		return nil
+	}
+
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return fmt.Errorf("reading %s: %w", root, err)
+	}
+	for _, entry := range entries {
+		if childErr := SetTreeReadOnly(filepath.Join(root, entry.Name())); childErr != nil {
+			return childErr
+		}
+	}
+	if info.Mode().Perm()&allWriteBits != 0 {
+		if err = os.Chmod(root, info.Mode().Perm()&^allWriteBits); err != nil {
+			return fmt.Errorf("making directory %s read-only: %w", root, err)
+		}
+	}
+	return nil
+}
+
+func hasReadOnlyEntry(root string) (bool, error) {
+	info, err := os.Lstat(root)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("stat %s: %w", root, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return false, nil
+	}
+	if (info.IsDir() || info.Mode().IsRegular()) && info.Mode().Perm()&ownerWriteBit == 0 {
+		return true, nil
+	}
+	if !info.IsDir() {
+		return false, nil
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return false, fmt.Errorf("reading %s: %w", root, err)
+	}
+	for _, entry := range entries {
+		found, childErr := hasReadOnlyEntry(filepath.Join(root, entry.Name()))
+		if childErr != nil || found {
+			return found, childErr
+		}
+	}
+	return false, nil
+}
+
+// ReadOnlySkillSubdirs returns the subdirectory names under a synced repo that
+// are automatically unlocked before sync (when read-only) and re-locked afterward.
+func ReadOnlySkillSubdirs() []string {
+	return []string{"skills", "skills_proj"}
+}
+
+func unlockReadOnlyProtectedSubdirs(dst string) ([]string, error) {
+	var locked []string
+	for _, name := range ReadOnlySkillSubdirs() {
+		sub := filepath.Join(dst, name)
+		ro, err := hasReadOnlyEntry(sub)
+		if err != nil {
+			return locked, err
+		}
+		if !ro {
+			continue
+		}
+		// Record sub before unlocking so a partial failure is still re-locked by the caller's defer.
+		locked = append(locked, sub)
+		if unlockErr := SetTreeWritable(sub); unlockErr != nil {
+			return locked, unlockErr
+		}
+	}
+	return locked, nil
+}
+
 // SyncRepo clones or updates a git repository at dst in place without running git clean.
 // When force is true and dst exists, dst is backed up and cloned fresh.
 func SyncRepo(repoURL, branch, dst string, force bool) error {
 	return syncRepoWithMode(repoURL, branch, dst, force, false)
 }
 
-func syncRepoWithMode(repoURL, branch, dst string, force, privateDir bool) error {
+func syncRepoWithMode(repoURL, branch, dst string, force, privateDir bool) (retErr error) {
 	repoURL = strings.TrimSpace(repoURL)
 	branch = strings.TrimSpace(branch)
 	if repoURL == "" || strings.HasPrefix(repoURL, "-") {
@@ -242,19 +383,36 @@ func syncRepoWithMode(repoURL, branch, dst string, force, privateDir bool) error
 		return fmt.Errorf("checking %s: %w", dst, statErr)
 	}
 
+	if !force {
+		if _, gitErr := os.Stat(filepath.Join(dst, ".git")); gitErr != nil {
+			if errors.Is(gitErr, os.ErrNotExist) {
+				return fmt.Errorf(
+					"%s already exists and is not a git repository; pass --force to back it up and clone fresh, or migrate it manually",
+					dst,
+				)
+			}
+			return fmt.Errorf("checking git directory in %s: %w", dst, gitErr)
+		}
+	}
+
+	// Unlock any read-only protected subdirs (all-or-nothing per subdir) before mutating dst:
+	// on --force this ensures the moved backup stays writable so PruneBackups can later remove it,
+	// and the defer below re-locks the freshly cloned or in-place updated subdirs afterward.
+	lockedDirs, unlockErr := unlockReadOnlyProtectedSubdirs(dst)
+	defer func() {
+		for _, sub := range lockedDirs {
+			if lockErr := SetTreeReadOnly(sub); lockErr != nil && retErr == nil {
+				retErr = lockErr
+			}
+		}
+	}()
+	if unlockErr != nil {
+		return unlockErr
+	}
+
 	if force {
 		utils.Backup(dst, "")
 		return cloneRepoFresh(repoURL, branch, dst, privateDir)
-	}
-
-	if _, gitErr := os.Stat(filepath.Join(dst, ".git")); gitErr != nil {
-		if errors.Is(gitErr, os.ErrNotExist) {
-			return fmt.Errorf(
-				"%s already exists and is not a git repository; pass --force to back it up and clone fresh, or migrate it manually",
-				dst,
-			)
-		}
-		return fmt.Errorf("checking git directory in %s: %w", dst, gitErr)
 	}
 
 	return syncExistingRepo(repoURL, branch, dst)
