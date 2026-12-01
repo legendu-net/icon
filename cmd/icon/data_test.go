@@ -74,10 +74,10 @@ func createBareRepoWithWorktree(t *testing.T, initialContent string) (bareDir, w
 
 func TestSyncSubRepos_MissingManifest(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := syncSubRepos(dir, false, nil, true); err != nil {
+	if _, err := syncSubRepos(dir, false, nil); err != nil {
 		t.Fatalf("expected nil error when repos.yaml is missing, got: %v", err)
 	}
-	if _, err := syncSubRepos(dir, false, []string{"agents"}, true); !errors.Is(err, ErrRepoNotFound) {
+	if _, err := syncSubRepos(dir, false, []string{"agents"}); !errors.Is(err, ErrRepoNotFound) {
 		t.Fatalf("expected ErrRepoNotFound when filtering with missing repos.yaml, got: %v", err)
 	}
 }
@@ -97,7 +97,7 @@ default_branch:
 		t.Fatalf("write repos.yaml: %v", err)
 	}
 
-	if _, err := syncSubRepos(baseDir, false, nil, true); err != nil {
+	if _, err := syncSubRepos(baseDir, false, nil); err != nil {
 		t.Fatalf("syncSubRepos failed: %v", err)
 	}
 
@@ -192,7 +192,7 @@ func TestSyncSubRepos_ValidationErrors(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "repos.yaml"), []byte(tc.manifest), 0o600); err != nil {
 				t.Fatalf("write repos.yaml: %v", err)
 			}
-			if _, err := syncSubRepos(dir, false, nil, true); err == nil {
+			if _, err := syncSubRepos(dir, false, nil); err == nil {
 				t.Fatalf("expected error for case %q, got nil", tc.name)
 			}
 		})
@@ -213,7 +213,7 @@ func TestSyncSubRepos_SymlinkEscape(t *testing.T) {
 		t.Fatalf("write repos.yaml: %v", err)
 	}
 
-	if _, err := syncSubRepos(baseDir, false, nil, true); err == nil {
+	if _, err := syncSubRepos(baseDir, false, nil); err == nil {
 		t.Fatalf("expected error for symlink escape, got nil")
 	}
 }
@@ -230,7 +230,7 @@ func TestSyncSubRepos_NonExistentBranch(t *testing.T) {
 		t.Fatalf("write repos.yaml: %v", err)
 	}
 
-	if _, err := syncSubRepos(baseDir, false, nil, true); err == nil {
+	if _, err := syncSubRepos(baseDir, false, nil); err == nil {
 		t.Fatalf("expected error when cloning non-existent branch, got nil")
 	}
 }
@@ -260,7 +260,7 @@ func TestSyncSubRepos_DestValidation(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(baseDir, "repos.yaml"), []byte(manifest), 0o600); err != nil {
 			t.Fatalf("write repos.yaml: %v", err)
 		}
-		if _, err := syncSubRepos(baseDir, false, nil, true); err != nil {
+		if _, err := syncSubRepos(baseDir, false, nil); err != nil {
 			t.Fatalf("expected valid dest to succeed, got: %v", err)
 		}
 		got, err := os.ReadFile(filepath.Join(fakeHome, ".agents", "branch.txt"))
@@ -295,7 +295,7 @@ func TestSyncSubRepos_DestValidation(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(baseDir, "repos.yaml"), []byte(manifest), 0o600); err != nil {
 				t.Fatalf("write repos.yaml: %v", err)
 			}
-			if _, err := syncSubRepos(baseDir, false, nil, true); err == nil {
+			if _, err := syncSubRepos(baseDir, false, nil); err == nil {
 				t.Fatalf("expected error for invalid dest %q, got nil", tc.dest)
 			}
 		})
@@ -317,7 +317,7 @@ func TestSyncSubRepos_DestOverlapValidation(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(baseDir, "repos.yaml"), []byte(manifest), 0o600); err != nil {
 				t.Fatalf("write repos.yaml: %v", err)
 			}
-			if _, err := syncSubRepos(baseDir, false, nil, true); err == nil {
+			if _, err := syncSubRepos(baseDir, false, nil); err == nil {
 				t.Fatalf("expected error when dest %q equals/contains baseDir", badDest)
 			}
 		}
@@ -335,7 +335,7 @@ child:
 		if err := os.WriteFile(filepath.Join(baseDir, "repos.yaml"), []byte(manifest), 0o600); err != nil {
 			t.Fatalf("write repos.yaml: %v", err)
 		}
-		if _, err := syncSubRepos(baseDir, false, nil, true); err == nil {
+		if _, err := syncSubRepos(baseDir, false, nil); err == nil {
 			t.Fatalf("expected error for nested dest targets, got nil")
 		}
 	})
@@ -516,7 +516,7 @@ beta:
 		t.Fatalf("write repos.yaml: %v", err)
 	}
 
-	if _, err := syncSubRepos(baseDir, false, []string{"alpha"}, true); err != nil {
+	if _, err := syncSubRepos(baseDir, false, []string{"alpha"}); err != nil {
 		t.Fatalf("syncSubRepos filtered failed: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(baseDir, "alpha", "content.txt")); err != nil {
@@ -526,7 +526,7 @@ beta:
 		t.Fatalf("expected beta NOT to be synced when filtering for alpha, stat err=%v", err)
 	}
 
-	if _, err := syncSubRepos(baseDir, false, []string{"unknown"}, true); !errors.Is(err, ErrRepoNotFound) {
+	if _, err := syncSubRepos(baseDir, false, []string{"unknown"}); !errors.Is(err, ErrRepoNotFound) {
 		t.Fatalf("expected ErrRepoNotFound for unknown repo name, got: %v", err)
 	}
 }
@@ -584,7 +584,7 @@ beta:
 	runGit(t, parentWork, "push", "origin", "main")
 
 	dataDir := filepath.Join(t.TempDir(), "icon-data")
-	if err := syncConfigData(dataDir, parentBare, false, false, true, nil); err != nil {
+	if err := syncConfigData(dataDir, parentBare, false, false, nil); err != nil {
 		t.Fatalf("initial syncConfigData failed: %v", err)
 	}
 
@@ -597,7 +597,7 @@ beta:
 	}
 
 	// Simulate `icon data --force alpha`: parentForce=false, subForce=true, names=["alpha"].
-	if err = syncConfigData(dataDir, parentBare, false, true, true, []string{"alpha"}); err != nil {
+	if err = syncConfigData(dataDir, parentBare, false, true, []string{"alpha"}); err != nil {
 		t.Fatalf("force-named syncConfigData failed: %v", err)
 	}
 	if _, err = os.Stat(filepath.Join(dataDir, "alpha", "content.txt")); err != nil {
@@ -782,4 +782,221 @@ func TestSyncRepo_ForceWithReadOnlySkillsDirs(t *testing.T) {
 		t.Fatalf("expected 1 backup, got %d (%v)", len(backups), backups)
 	}
 	assertTreeMode(t, []string{filepath.Join(backups[0], "skills"), filepath.Join(backups[0], "skills", "alpha", "SKILL.md")}, false)
+}
+
+func TestFetchConfigData_DoesNotSyncSubRepos(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+
+	parentBare, parentWork := createBareRepoWithWorktree(t, "parent")
+	fishBare, _ := createBareRepoWithWorktree(t, "fish-v1")
+	agentsBare, _ := createBareRepoWithWorktree(t, "agents-v1")
+
+	manifest := fmt.Sprintf(`fish:
+  url: %s
+  branch: main
+private_ssh:
+  url: git@invalid.example.invalid:org/private.git
+  branch: main
+agents:
+  url: %s
+  branch: main
+  dest: ~/.agents
+`, fishBare, agentsBare)
+	if err := os.WriteFile(filepath.Join(parentWork, "repos.yaml"), []byte(manifest), 0o600); err != nil {
+		t.Fatalf("write repos.yaml: %v", err)
+	}
+	sshConfigPath := filepath.Join(parentWork, "ssh", "client", "config")
+	if err := os.MkdirAll(filepath.Dir(sshConfigPath), 0o700); err != nil {
+		t.Fatalf("mkdir ssh/client: %v", err)
+	}
+	if err := os.WriteFile(sshConfigPath, []byte("Host example\n"), 0o600); err != nil {
+		t.Fatalf("write ssh config: %v", err)
+	}
+	runGit(t, parentWork, "add", "repos.yaml", "ssh/client/config")
+	runGit(t, parentWork, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "add repos.yaml and ssh config")
+	runGit(t, parentWork, "push", "origin", "main")
+
+	if err := fetchConfigData(defaultDataDir, false, parentBare); err != nil {
+		t.Fatalf("fetchConfigData failed: %v", err)
+	}
+
+	dataDir := filepath.Join(fakeHome, ".config", "icon-data")
+	info, err := os.Stat(dataDir)
+	if err != nil {
+		t.Fatalf("stat dataDir: %v", err)
+	}
+	if info.Mode().Perm() != dirPerm {
+		t.Fatalf("expected mode %o on icon-data, got %o", dirPerm, info.Mode().Perm())
+	}
+	sshInfo, err := os.Stat(filepath.Join(dataDir, "ssh", "client", "config"))
+	if err != nil {
+		t.Fatalf("stat ssh config: %v", err)
+	}
+	if sshInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("expected mode 0600 on ssh/client/config, got %o", sshInfo.Mode().Perm())
+	}
+
+	for _, unexpected := range []string{
+		filepath.Join(dataDir, "fish"),
+		filepath.Join(dataDir, "private_ssh"),
+		filepath.Join(fakeHome, ".agents"),
+	} {
+		if _, statErr := os.Stat(unexpected); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("expected %s NOT to be cloned by FetchConfigData, stat err=%v", unexpected, statErr)
+		}
+	}
+}
+
+func TestEnsureNamedRepo_ClonesMissingAndSkipsExisting(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+
+	parentBare, parentWork := createBareRepoWithWorktree(t, "parent")
+	fishBare, fishWork := createBareRepoWithWorktree(t, "fish-v1")
+	agentsBare, _ := createBareRepoWithWorktree(t, "agents-v1")
+
+	manifest := fmt.Sprintf(`fish:
+  url: %s
+  branch: main
+agents:
+  url: %s
+  branch: main
+  dest: ~/.agents
+`, fishBare, agentsBare)
+	if err := os.WriteFile(filepath.Join(parentWork, "repos.yaml"), []byte(manifest), 0o600); err != nil {
+		t.Fatalf("write repos.yaml: %v", err)
+	}
+	runGit(t, parentWork, "add", "repos.yaml")
+	runGit(t, parentWork, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "add repos.yaml")
+	runGit(t, parentWork, "push", "origin", "main")
+
+	if err := fetchConfigData(defaultDataDir, false, parentBare); err != nil {
+		t.Fatalf("fetchConfigData failed: %v", err)
+	}
+
+	fishPath, err := EnsureNamedRepo("fish")
+	if err != nil {
+		t.Fatalf("EnsureNamedRepo(fish) failed: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(fishPath, "content.txt"))
+	if err != nil {
+		t.Fatalf("read fish content.txt: %v", err)
+	}
+	if strings.TrimSpace(string(got)) != "fish-v1" {
+		t.Fatalf("expected fish-v1, got %q", string(got))
+	}
+	if _, statErr := os.Stat(filepath.Join(fakeHome, ".agents")); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("expected agents NOT to be cloned when ensuring fish, stat err=%v", statErr)
+	}
+
+	// Push an upstream update to fish; EnsureNamedRepo must be a no-op since .git already exists.
+	if err = os.WriteFile(filepath.Join(fishWork, "content.txt"), []byte("fish-v2\n"), 0o600); err != nil {
+		t.Fatalf("update fish content.txt: %v", err)
+	}
+	runGit(t, fishWork, "add", "content.txt")
+	runGit(t, fishWork, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "fish-v2")
+	runGit(t, fishWork, "push", "origin", "main")
+
+	fishPathAgain, err := EnsureNamedRepo("fish")
+	if err != nil {
+		t.Fatalf("second EnsureNamedRepo(fish) failed: %v", err)
+	}
+	if fishPathAgain != fishPath {
+		t.Fatalf("expected same path %q, got %q", fishPath, fishPathAgain)
+	}
+	gotAgain, err := os.ReadFile(filepath.Join(fishPathAgain, "content.txt"))
+	if err != nil {
+		t.Fatalf("read fish content.txt after second ensure: %v", err)
+	}
+	if strings.TrimSpace(string(gotAgain)) != "fish-v1" {
+		t.Fatalf("expected EnsureNamedRepo to skip network sync and keep fish-v1, got %q", string(gotAgain))
+	}
+
+	// Ensure a repo with a custom dest.
+	agentsPath, err := EnsureNamedRepo("agents")
+	if err != nil {
+		t.Fatalf("EnsureNamedRepo(agents) failed: %v", err)
+	}
+	gotAgents, err := os.ReadFile(filepath.Join(agentsPath, "content.txt"))
+	if err != nil {
+		t.Fatalf("read agents content.txt: %v", err)
+	}
+	if strings.TrimSpace(string(gotAgents)) != "agents-v1" {
+		t.Fatalf("expected agents-v1, got %q", string(gotAgents))
+	}
+}
+
+func TestEnsureNamedRepo_NotFound(t *testing.T) {
+	if _, err := ensureNamedRepo(t.TempDir(), "fish"); !errors.Is(err, ErrRepoNotFound) {
+		t.Fatalf("expected ErrRepoNotFound when repos.yaml is missing, got: %v", err)
+	}
+
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "repos.yaml"), []byte("fish:\n  url: https://example.com/fish.git\n"), 0o600); err != nil {
+		t.Fatalf("write repos.yaml: %v", err)
+	}
+	if _, err := ensureNamedRepo(dir, "unknown"); !errors.Is(err, ErrRepoNotFound) {
+		t.Fatalf("expected ErrRepoNotFound for unknown repo, got: %v", err)
+	}
+}
+
+func TestSyncConfigData_AllAndNamedRepos(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+
+	parentBare, parentWork := createBareRepoWithWorktree(t, "parent")
+	fishBare, _ := createBareRepoWithWorktree(t, "fish-v1")
+	nvimBare, _ := createBareRepoWithWorktree(t, "nvim-v1")
+	agentsBare, _ := createBareRepoWithWorktree(t, "agents-v1")
+
+	manifest := fmt.Sprintf(`fish:
+  url: %s
+  branch: main
+nvim:
+  url: %s
+  branch: main
+agents:
+  url: %s
+  branch: main
+  dest: ~/.agents
+`, fishBare, nvimBare, agentsBare)
+	if err := os.WriteFile(filepath.Join(parentWork, "repos.yaml"), []byte(manifest), 0o600); err != nil {
+		t.Fatalf("write repos.yaml: %v", err)
+	}
+	runGit(t, parentWork, "add", "repos.yaml")
+	runGit(t, parentWork, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "add repos.yaml")
+	runGit(t, parentWork, "push", "origin", "main")
+
+	dataDir := filepath.Join(fakeHome, ".config", "icon-data")
+
+	// Simulate `icon data fish`: only fish should be synced.
+	if err := syncConfigData(dataDir, parentBare, false, false, []string{"fish"}); err != nil {
+		t.Fatalf("syncConfigData(fish) failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "fish", "content.txt")); err != nil {
+		t.Fatalf("expected fish to be synced: %v", err)
+	}
+	for _, unexpected := range []string{
+		filepath.Join(dataDir, "nvim"),
+		filepath.Join(fakeHome, ".agents"),
+	} {
+		if _, err := os.Stat(unexpected); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected %s NOT to be synced when requesting only fish, stat err=%v", unexpected, err)
+		}
+	}
+
+	// Simulate `icon data` (no args): all repos (both in-tree and dest:) should be synced.
+	if err := syncConfigData(dataDir, parentBare, false, false, nil); err != nil {
+		t.Fatalf("syncConfigData(all) failed: %v", err)
+	}
+	for _, expected := range []string{
+		filepath.Join(dataDir, "fish", "content.txt"),
+		filepath.Join(dataDir, "nvim", "content.txt"),
+		filepath.Join(fakeHome, ".agents", "content.txt"),
+	} {
+		if _, err := os.Stat(expected); err != nil {
+			t.Fatalf("expected %s to be synced by `icon data` (no args): %v", expected, err)
+		}
+	}
 }

@@ -1,7 +1,9 @@
 package shell
 
 import (
+	"errors"
 	"log"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -91,10 +93,20 @@ func fish(cmd *cobra.Command, _ []string) {
 	}
 	if utils.GetBoolFlag(cmd, "config") {
 		icon.FetchConfigData(false, "")
+		src, err := icon.EnsureNamedRepo("fish")
+		if errors.Is(err, icon.ErrRepoNotFound) && utils.ExistsDir("~/.config/icon-data/fish") {
+			src = "~/.config/icon-data/fish"
+		} else if err != nil {
+			log.Fatalf("Failed to sync fish config repo (try running `icon data` to update ~/.config/icon-data): %v", err)
+		}
 
 		dir := "~/.config/fish"
-		utils.BackupOrRemove(dir, utils.ShouldBackup(cmd))
-		utils.CopyOrSymlink("~/.config/icon-data/fish", dir, utils.GetBoolFlag(cmd, "copy"))
+		srcInfo, srcErr := os.Lstat(utils.NormalizePath(src))
+		dstInfo, dstErr := os.Lstat(utils.NormalizePath(dir))
+		if srcErr != nil || dstErr != nil || !os.SameFile(srcInfo, dstInfo) {
+			utils.BackupOrRemove(dir, utils.ShouldBackup(cmd))
+			utils.CopyOrSymlink(src, dir, utils.GetBoolFlag(cmd, "copy"))
+		}
 
 		generateCompletions()
 		generateCrazyCompletions()
