@@ -23,9 +23,11 @@ run:
       mode: branch-off
       newBranch: "paseo-${{ paseo.execution.id }}"
       base: origin/main
+  # Temporary: using codex/gpt-6-luna for pilot testing until Paseo Hub supports
+  # antigravity/ACP providers without permission.tool_policy (see dclong/tasks#4998).
   agent:
-    provider: antigravity
-    model: gemini-4-neon
+    provider: codex
+    model: gpt-6-luna
     mode: full-access
     thinkingOptionId: medium
   continuation:

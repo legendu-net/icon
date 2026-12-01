@@ -22,9 +22,11 @@ run:
   target:
     daemon: toolbx
     cwd: /var/home/dclong/repos/icon
+  # Temporary: using codex/gpt-6-luna for pilot testing until Paseo Hub supports
+  # antigravity/ACP providers without permission.tool_policy (see dclong/tasks#4998).
   agent:
-    provider: antigravity
-    model: claude-opus-5-5
+    provider: codex
+    model: gpt-6-luna
     mode: full-access
     thinkingOptionId: medium
   continuation:
