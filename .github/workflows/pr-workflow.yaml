@@ -18,6 +18,8 @@ jobs:
     secrets: inherit
 
   claude-review:
+    # Temporarily disabled during the Paseo Hub migration.
+    if: false
     needs: [lint_code]
     permissions:
       contents: read
