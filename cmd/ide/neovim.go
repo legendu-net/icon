@@ -1,6 +1,9 @@
 package ide
 
 import (
+	"errors"
+	"log"
+	"os"
 	"runtime"
 
 	"github.com/spf13/cobra"
@@ -17,6 +20,23 @@ func neovim(cmd *cobra.Command, _ []string) {
 		utils.GetBoolFlag(cmd, "brew"),
 		utils.BuildYesFlag(cmd),
 		utils.ShouldBackup(cmd), utils.GetBoolFlag(cmd, "copy"))
+}
+
+func configNeovim(backup, doCopy bool) {
+	icon.FetchConfigData(false, "")
+	src, err := icon.EnsureNamedRepo("nvim")
+	if errors.Is(err, icon.ErrRepoNotFound) && utils.ExistsDir("~/.config/icon-data/nvim") {
+		src = "~/.config/icon-data/nvim"
+	} else if err != nil {
+		log.Fatalf("Failed to sync nvim config repo (try running `icon data` to update ~/.config/icon-data): %v", err)
+	}
+	dst := "~/.config/nvim"
+	srcInfo, srcErr := os.Lstat(utils.NormalizePath(src))
+	dstInfo, dstErr := os.Lstat(utils.NormalizePath(dst))
+	if srcErr != nil || dstErr != nil || !os.SameFile(srcInfo, dstInfo) {
+		utils.BackupOrRemove(dst, backup)
+		utils.CopyOrSymlink(src, dst, doCopy)
+	}
 }
 
 func setupNeovim(install, config, uninstall, brew bool, yesStr string, backup, doCopy bool) {
@@ -45,11 +65,7 @@ func setupNeovim(install, config, uninstall, brew bool, yesStr string, backup, d
 		}
 	}
 	if config {
-		icon.FetchConfigData(false, "")
-		src := "~/.config/icon-data/nvim"
-		dst := "~/.config/nvim"
-		utils.BackupOrRemove(dst, backup)
-		utils.CopyOrSymlink(src, dst, doCopy)
+		configNeovim(backup, doCopy)
 	}
 	if uninstall {
 		if runtime.GOOS == "darwin" || brew || utils.IsUniversalBlue() {

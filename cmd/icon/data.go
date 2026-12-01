@@ -418,13 +418,10 @@ func syncRepoWithMode(repoURL, branch, dst string, force, privateDir bool) (retE
 	return syncExistingRepo(repoURL, branch, dst)
 }
 
-func selectRepoNames(repos map[string]repoConfig, filterNames []string, includeExternal bool) ([]string, error) {
+func selectRepoNames(repos map[string]repoConfig, filterNames []string) ([]string, error) {
 	if len(filterNames) == 0 {
 		names := make([]string, 0, len(repos))
-		for name, cfg := range repos {
-			if !includeExternal && strings.TrimSpace(cfg.Dest) != "" {
-				continue
-			}
+		for name := range repos {
 			names = append(names, name)
 		}
 		slices.Sort(names)
@@ -446,10 +443,30 @@ func selectRepoNames(repos map[string]repoConfig, filterNames []string, includeE
 	return names, nil
 }
 
-func syncSubRepos(dir string, force bool, filterNames []string, includeExternal bool) ([]string, error) {
+func loadReposManifest(dir string) (resolvedBaseDir string, repos map[string]repoConfig, err error) {
 	baseDir := filepath.Clean(utils.NormalizePath(dir))
 	manifestPath := filepath.Join(baseDir, "repos.yaml")
 	content, err := os.ReadFile(manifestPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil, err
+		}
+		return "", nil, fmt.Errorf("reading %s: %w", manifestPath, err)
+	}
+
+	resolvedBaseDir, err = filepath.EvalSymlinks(baseDir)
+	if err != nil {
+		return "", nil, fmt.Errorf("resolving %s: %w", baseDir, err)
+	}
+
+	if err = yaml.Unmarshal(content, &repos); err != nil {
+		return "", nil, fmt.Errorf("parsing %s: %w", manifestPath, err)
+	}
+	return resolvedBaseDir, repos, nil
+}
+
+func syncSubRepos(dir string, force bool, filterNames []string) ([]string, error) {
+	resolvedBaseDir, repos, err := loadReposManifest(dir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			if len(filterNames) > 0 {
@@ -457,20 +474,10 @@ func syncSubRepos(dir string, force bool, filterNames []string, includeExternal 
 			}
 			return nil, nil
 		}
-		return nil, fmt.Errorf("reading %s: %w", manifestPath, err)
+		return nil, err
 	}
 
-	resolvedBaseDir, err := filepath.EvalSymlinks(baseDir)
-	if err != nil {
-		return nil, fmt.Errorf("resolving %s: %w", baseDir, err)
-	}
-
-	var repos map[string]repoConfig
-	if err = yaml.Unmarshal(content, &repos); err != nil {
-		return nil, fmt.Errorf("parsing %s: %w", manifestPath, err)
-	}
-
-	names, err := selectRepoNames(repos, filterNames, includeExternal)
+	names, err := selectRepoNames(repos, filterNames)
 	if err != nil {
 		return nil, err
 	}
@@ -501,7 +508,7 @@ func syncSubRepos(dir string, force bool, filterNames []string, includeExternal 
 // SyncNamedRepo syncs a single named repository entry from ~/.config/icon-data/repos.yaml
 // and returns the resolved destination path.
 func SyncNamedRepo(name string, force bool) (string, error) {
-	targets, err := syncSubRepos(defaultDataDir, force, []string{name}, true)
+	targets, err := syncSubRepos(defaultDataDir, force, []string{name})
 	if err != nil {
 		return "", err
 	}
@@ -511,6 +518,41 @@ func SyncNamedRepo(name string, force bool) (string, error) {
 	return targets[0], nil
 }
 
+func ensureNamedRepo(dir, name string) (string, error) {
+	resolvedBaseDir, repos, err := loadReposManifest(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("%w: %s", ErrRepoNotFound, name)
+		}
+		return "", err
+	}
+	cfg, ok := repos[name]
+	if !ok {
+		return "", fmt.Errorf("%w: %s", ErrRepoNotFound, name)
+	}
+	target, err := resolveSubRepoTarget(resolvedBaseDir, name, cfg)
+	if err != nil {
+		return "", err
+	}
+	if _, gitErr := os.Stat(filepath.Join(target, ".git")); gitErr == nil {
+		return target, nil
+	} else if !errors.Is(gitErr, os.ErrNotExist) {
+		return "", fmt.Errorf("checking git directory in %s: %w", target, gitErr)
+	}
+	if err = SyncRepo(cfg.URL, cfg.Branch, target, false); err != nil {
+		return "", fmt.Errorf("syncing %s (%s): %w", name, cfg.URL, err)
+	}
+	return target, nil
+}
+
+// EnsureNamedRepo resolves the target path for a named repository in
+// ~/.config/icon-data/repos.yaml. If <target>/.git already exists, it returns
+// the target path without hitting the network; otherwise it syncs just that
+// named repository.
+func EnsureNamedRepo(name string) (string, error) {
+	return ensureNamedRepo(defaultDataDir, name)
+}
+
 func chmodSSHConfig(dir string) {
 	sshConfig := filepath.Join(dir, "ssh", "client", "config")
 	if utils.ExistsFile(sshConfig) {
@@ -518,35 +560,51 @@ func chmodSSHConfig(dir string) {
 	}
 }
 
-func syncConfigData(dir, gitURL string, parentForce, subForce, includeExternal bool, names []string) error {
+func syncParentConfigData(dir, gitURL string, force bool) error {
 	if gitURL == "" {
 		gitURL = GitURL
 	}
-	if err := syncRepoWithMode(gitURL, "", dir, parentForce, true); err != nil {
-		if subForce && !parentForce {
-			return fmt.Errorf("syncing icon-data (run `icon data --force` without repo names to re-clone %s): %w", dir, err)
-		}
-		return fmt.Errorf("syncing icon-data: %w", err)
+	if err := syncRepoWithMode(gitURL, "", dir, force, true); err != nil {
+		return err
 	}
 	if err := os.Chmod(utils.NormalizePath(dir), dirPerm); err != nil {
 		return fmt.Errorf("setting permissions on %s: %w", dir, err)
 	}
 	chmodSSHConfig(dir)
-	if _, err := syncSubRepos(dir, subForce, names, includeExternal); err != nil {
+	return nil
+}
+
+func syncConfigData(dir, gitURL string, parentForce, subForce bool, names []string) error {
+	if err := syncParentConfigData(dir, gitURL, parentForce); err != nil {
+		if subForce && !parentForce {
+			return fmt.Errorf("syncing icon-data (run `icon data --force` without repo names to re-clone %s): %w", dir, err)
+		}
+		return fmt.Errorf("syncing icon-data: %w", err)
+	}
+	if _, err := syncSubRepos(dir, subForce, names); err != nil {
 		return fmt.Errorf("syncing sub-repos from repos.yaml: %w", err)
 	}
 	fmt.Printf("Data for icon has been synced into %s.\n", dir)
 	return nil
 }
 
-func FetchConfigData(force bool, gitURL string) {
-	dir := defaultDataDir
+func fetchConfigData(dir string, force bool, gitURL string) error {
 	if !force && utils.ExistsDir(filepath.Join(dir, ".git")) {
 		fmt.Printf("Using existing data in %s.\n", dir)
-		return
+		return nil
 	}
 	parentForce := force || utils.ExistsPath(dir)
-	if err := syncConfigData(dir, gitURL, parentForce, force, false, nil); err != nil {
+	if err := syncParentConfigData(dir, gitURL, parentForce); err != nil {
+		return fmt.Errorf("syncing icon-data: %w", err)
+	}
+	fmt.Printf("Data for icon has been synced into %s.\n", dir)
+	return nil
+}
+
+// FetchConfigData ensures the parent icon-data repository is present at
+// ~/.config/icon-data without syncing sub-repos listed in repos.yaml.
+func FetchConfigData(force bool, gitURL string) {
+	if err := fetchConfigData(defaultDataDir, force, gitURL); err != nil {
 		log.Fatalf("Failed to sync icon data: %v", err)
 	}
 }
@@ -557,7 +615,7 @@ func data(cmd *cobra.Command, args []string) {
 	// When specific repo names are given with --force, only force-reclone those sub-repos
 	// so other in-tree sub-repos under ~/.config/icon-data are not wiped out.
 	parentForce := force && len(args) == 0
-	if err := syncConfigData(defaultDataDir, utils.GetStringFlag(cmd, "git-url"), parentForce, force, true, args); err != nil {
+	if err := syncConfigData(defaultDataDir, utils.GetStringFlag(cmd, "git-url"), parentForce, force, args); err != nil {
 		log.Fatalf("Failed to sync icon data: %v", err)
 	}
 }
