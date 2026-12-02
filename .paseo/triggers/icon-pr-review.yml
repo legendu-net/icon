@@ -71,10 +71,10 @@ run:
     6. Freshness & deduplication re-check before submitting:
        - Re-run `gh pr view <number> --repo legendu-net/icon --json state,isDraft,headRefOid,reviews` right before submitting.
        - If `state` is not `OPEN`, `isDraft` is `true`, `headRefOid` changed (a newer commit was pushed while reviewing), or `paseo-bot[bot]` has already submitted a review for that `headRefOid`, skip posting and call `finish_execution` immediately.
-    7. Submit a formal PR review pinned to `headRefOid` via `gh api repos/legendu-net/icon/pulls/<number>/reviews -f commit_id=<headRefOid> -f event=APPROVE|REQUEST_CHANGES -f body=...` (so `merge-pr.yaml`'s `pull_request_review: submitted` event triggers immediately under `paseo-bot[bot]` and GitHub rejects stale commits):
+    7. Submit a formal PR review pinned to `headRefOid` via `gh api repos/legendu-net/icon/pulls/<number>/reviews -f commit_id=<headRefOid> -f event=APPROVE|REQUEST_CHANGES -F body=@- <<'EOF'` (passing the body over stdin via a single-quoted heredoc so real newlines are preserved and literal `\n` escapes are never posted; this triggers `merge-pr.yaml`'s `pull_request_review: submitted` event immediately under `paseo-bot[bot]` and makes GitHub reject stale commits):
        - If safe to merge automatically: use `event=APPROVE` and end the review body with `AUTO_MERGE_APPROVED` alone on its own final line, exact and verbatim, and nowhere else in the body.
        - If blocking issues are found: use `event=REQUEST_CHANGES` and do NOT include `AUTO_MERGE_APPROVED` anywhere in the review body.
-       - If the API call fails with a non-stale error, fall back to `gh pr review <number> --repo legendu-net/icon` (`--approve` or `--request-changes`), and if that also fails, fall back to posting the review via the `reply` tool.
+       - If the API call fails with a non-stale error, fall back to `gh pr review <number> --repo legendu-net/icon --body-file -` (`--approve` or `--request-changes`, passing the body over stdin via a single-quoted heredoc), and if that also fails, fall back to posting the review via the `reply` tool.
     8. Always call `finish_execution` when done.
 
     Event context:
