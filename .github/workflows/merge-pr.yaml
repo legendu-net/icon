@@ -29,7 +29,7 @@ on:
   # Backstop for anything the event triggers miss. Offset from minute 0 to avoid
   # GitHub Actions top-of-the-hour schedule congestion and dropped runs.
   schedule:
-    - cron: '17 * * * *'
+    - cron: '17 */4 * * *'
       timezone: 'America/Los_Angeles'
   # Manual escape hatch. Run with `dry_run` to have the tool log its per-PR
   # `Skipping auto-merge of PR #N: <reason>` verdicts without merging anything,
