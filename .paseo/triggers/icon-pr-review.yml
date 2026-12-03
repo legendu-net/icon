@@ -22,13 +22,38 @@ run:
   target:
     daemon: toolbx
     cwd: /var/home/dclong/repos/icon
-  # Temporary: using codex/gpt-6-luna for pilot testing until Paseo Hub supports
-  # antigravity/ACP providers without permission.tool_policy (see dclong/tasks#4998).
   agent:
-    provider: codex
-    model: gpt-6-luna
-    mode: full-access
-    thinkingOptionId: medium
+    provider: opencode
+    model: opencode/deepseek-v4.1-flash-free
+    mode: build
+    thinkingOptionId: high
+    options:
+      permission:
+        read: allow
+        glob: allow
+        grep: allow
+        list: allow
+        lsp: allow
+        bash:
+          "*": deny
+          "gh pr view *": allow
+          "gh pr diff *": allow
+          "gh api repos/legendu-net/icon/pulls/*/reviews *": allow
+          "gh api -X POST repos/legendu-net/icon/pulls/*/reviews *": allow
+          "gh api --method POST repos/legendu-net/icon/pulls/*/reviews *": allow
+          "gh pr review *": allow
+        task: allow
+        todowrite: allow
+        repo_overview: allow
+        skill: allow
+        edit: deny
+        external_directory: deny
+        question: deny
+        webfetch: deny
+        websearch: deny
+        codesearch: deny
+        repo_clone: deny
+        doom_loop: deny
   continuation:
     mode: new
   max_runtime: 30m

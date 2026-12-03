@@ -23,13 +23,31 @@ run:
       mode: branch-off
       newBranch: "paseo-${{ paseo.execution.id }}"
       base: origin/main
-  # Temporary: using codex/gpt-6-luna for pilot testing until Paseo Hub supports
-  # antigravity/ACP providers without permission.tool_policy (see dclong/tasks#4998).
   agent:
-    provider: codex
-    model: gpt-6-luna
-    mode: full-access
-    thinkingOptionId: medium
+    provider: opencode
+    model: opencode/deepseek-v4.1-flash-free
+    mode: build
+    thinkingOptionId: high
+    options:
+      permission:
+        read: allow
+        edit: allow
+        glob: allow
+        grep: allow
+        list: allow
+        bash: allow
+        task: allow
+        external_directory: allow
+        todowrite: allow
+        webfetch: allow
+        websearch: allow
+        codesearch: allow
+        repo_clone: allow
+        repo_overview: allow
+        lsp: allow
+        skill: allow
+        question: deny
+        doom_loop: deny
   continuation:
     mode: conversation
   max_runtime: 60m
