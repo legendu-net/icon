@@ -496,11 +496,15 @@ func syncSubRepos(dir string, force bool, filterNames []string) ([]string, error
 		targets[i] = dst
 	}
 
+	var syncErrs []error
 	for i, name := range names {
 		cfg := repos[name]
 		if err = SyncRepo(cfg.URL, cfg.Branch, targets[i], force); err != nil {
-			return nil, fmt.Errorf("syncing %s (%s): %w", name, cfg.URL, err)
+			syncErrs = append(syncErrs, fmt.Errorf("syncing %s (%s): %w", name, cfg.URL, err))
 		}
+	}
+	if len(syncErrs) > 0 {
+		return nil, errors.Join(syncErrs...)
 	}
 	return targets, nil
 }

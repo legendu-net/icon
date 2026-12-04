@@ -1000,3 +1000,88 @@ agents:
 		}
 	}
 }
+
+func TestSyncSubRepos_ContinuesOnErrorAndReportsAll(t *testing.T) {
+	fishBare, _ := createBareRepoWithWorktree(t, "fish-v1")
+	nvimBare, _ := createBareRepoWithWorktree(t, "nvim-v1")
+	missingA := filepath.Join(t.TempDir(), "missing-agents")
+	missingM := filepath.Join(t.TempDir(), "missing-middle")
+	baseDir := t.TempDir()
+
+	manifest := fmt.Sprintf(`agents:
+  url: %s
+  branch: main
+fish:
+  url: %s
+  branch: main
+middle_fail:
+  url: %s
+  branch: main
+nvim:
+  url: %s
+  branch: main
+`, missingA, fishBare, missingM, nvimBare)
+	if err := os.WriteFile(filepath.Join(baseDir, "repos.yaml"), []byte(manifest), 0o600); err != nil {
+		t.Fatalf("write repos.yaml: %v", err)
+	}
+
+	_, err := syncSubRepos(baseDir, false, nil)
+	if err == nil {
+		t.Fatalf("expected error when some sub-repos fail to sync")
+	}
+	for _, failedName := range []string{"agents", "middle_fail"} {
+		if !strings.Contains(err.Error(), failedName) {
+			t.Fatalf("expected error to mention %q, got: %v", failedName, err)
+		}
+	}
+
+	for _, expected := range []string{
+		filepath.Join(baseDir, "fish", "content.txt"),
+		filepath.Join(baseDir, "nvim", "content.txt"),
+	} {
+		if _, statErr := os.Stat(expected); statErr != nil {
+			t.Fatalf("expected %s to be synced despite earlier failure: %v", expected, statErr)
+		}
+	}
+}
+
+func TestSyncConfigData_ForceContinuesAfterSubRepoFailure(t *testing.T) {
+	parentBare, parentWork := createBareRepoWithWorktree(t, "parent")
+	fishBare, _ := createBareRepoWithWorktree(t, "fish-v1")
+	nvimBare, _ := createBareRepoWithWorktree(t, "nvim-v1")
+	missingAgents := filepath.Join(t.TempDir(), "missing-agents")
+
+	manifest := fmt.Sprintf(`agents:
+  url: %s
+  branch: main
+fish:
+  url: %s
+  branch: main
+nvim:
+  url: %s
+  branch: main
+`, missingAgents, fishBare, nvimBare)
+	if err := os.WriteFile(filepath.Join(parentWork, "repos.yaml"), []byte(manifest), 0o600); err != nil {
+		t.Fatalf("write repos.yaml: %v", err)
+	}
+	runGit(t, parentWork, "add", "repos.yaml")
+	runGit(t, parentWork, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "add repos.yaml")
+	runGit(t, parentWork, "push", "origin", "main")
+
+	dataDir := filepath.Join(t.TempDir(), "icon-data")
+	err := syncConfigData(dataDir, parentBare, true, true, nil)
+	if err == nil {
+		t.Fatalf("expected error when agents sub-repo fails")
+	}
+	if !strings.Contains(err.Error(), "agents") {
+		t.Fatalf("expected error to mention agents, got: %v", err)
+	}
+	for _, expected := range []string{
+		filepath.Join(dataDir, "fish", "content.txt"),
+		filepath.Join(dataDir, "nvim", "content.txt"),
+	} {
+		if _, statErr := os.Stat(expected); statErr != nil {
+			t.Fatalf("expected %s to be synced after --force despite agents failure: %v", expected, statErr)
+		}
+	}
+}
