@@ -29,6 +29,7 @@ var rootCmd = &cobra.Command{
 var commandConfigs = []func(*cobra.Command){
 	ai.ConfigAgentsCmd,
 	ai.ConfigOpenCodeCmd,
+	ai.ConfigPaseoCmd,
 	ai.ConfigPyTorchCmd,
 	bigdata.ConfigArrowDBCmd,
 	bigdata.ConfigSparkCmd,
