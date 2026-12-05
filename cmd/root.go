@@ -35,6 +35,7 @@ var commandConfigs = []func(*cobra.Command){
 	bigdata.ConfigSparkCmd,
 	dev.ConfigBytehoundCmd,
 	dev.ConfigGitCmd,
+	dev.ConfigGitBugCmd,
 	dev.ConfigGolangCmd,
 	dev.ConfigJjCmd,
 	dev.ConfigPerfCmd,
