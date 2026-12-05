@@ -1,22 +1,46 @@
 package ai
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"legendu.net/icon/utils"
 )
 
 const (
-	openCodeBinaryName    = "opencode"
-	defaultOpenCodeDir    = "~/.opencode"
-	defaultOpenCodeSrcBin = "~/.opencode/bin/opencode"
-	defaultOpenCodeBinDir = "~/.local/bin"
-	openCodeDirPerm       = 0o750
+	openCodeBinaryName       = "opencode"
+	defaultOpenCodeDir       = "~/.opencode"
+	defaultOpenCodeSrcBin    = "~/.opencode/bin/opencode"
+	defaultOpenCodeBinDir    = "~/.local/bin"
+	openCodeServiceName      = "opencode.service"
+	defaultOpenCodeContainer = "jupyterhub-ds"
+	openCodeDirPerm          = 0o750
+	openCodeServiceFilePerm  = 0o600
+	toolboxEnvMarkerPath     = "/run/.toolboxenv"
+	openCodeToolbxPathEnv    = "%h/.gemini/antigravity-cli/bin:%h/go/bin:%h/.cargo/bin:%h/.local/bin:" +
+		"/usr/local/cargo/bin:/usr/local/go/bin:/opt/venv/bin:/usr/local/bin:/usr/bin:" +
+		"/usr/lib/jvm/java-25-openjdk/bin"
+)
+
+var (
+	errSystemctlUnavailable = errors.New("systemctl --user is not available in this environment")
+	validContainerNameRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+	validSystemdPathRe      = regexp.MustCompile(`^[A-Za-z0-9/._+-]+$`)
+
+	// Package-level seams for unit tests.
+	runSystemctlUser   = defaultRunSystemctlUser
+	stopUnmanagedSvc   = defaultStopUnmanagedOpenCodeService
+	detectInsideToolbx = defaultIsInsideToolbx
+	detectAtomicLinux  = utils.IsAtomicLinux
+	detectLinux        = utils.IsLinux
 )
 
 func resolveAbsPath(p string) (string, error) {
@@ -102,6 +126,268 @@ func linkOpenCodeBinary(srcBin, binDir string) error {
 	return atomicSymlink(absSrc, absBinDir)
 }
 
+func defaultIsInsideToolbx() bool {
+	_, err := os.Stat(toolboxEnvMarkerPath)
+	return err == nil
+}
+
+func defaultRunSystemctlUser(args ...string) ([]byte, error) {
+	ctx := context.Background()
+	if detectInsideToolbx() {
+		if _, err := exec.LookPath("flatpak-spawn"); err == nil {
+			cmdArgs := append([]string{"--host", "systemctl", "--user"}, args...)
+			return exec.CommandContext(ctx, "flatpak-spawn", cmdArgs...).CombinedOutput()
+		}
+	}
+	if _, err := exec.LookPath("systemctl"); err == nil {
+		cmdArgs := append([]string{"--user"}, args...)
+		return exec.CommandContext(ctx, "systemctl", cmdArgs...).CombinedOutput()
+	}
+	return nil, errSystemctlUnavailable
+}
+
+func defaultStopUnmanagedOpenCodeService(binDir string) {
+	binPath := filepath.Join(utils.NormalizePath(binDir), openCodeBinaryName)
+	if _, err := os.Stat(binPath); err != nil {
+		return
+	}
+	_ = exec.CommandContext(context.Background(), binPath, "service", "stop").Run()
+}
+
+func openCodeServicePath() string {
+	configHome := os.Getenv("XDG_CONFIG_HOME")
+	if configHome == "" || !filepath.IsAbs(configHome) {
+		return utils.NormalizePath(filepath.Join("~", ".config", "systemd", "user", openCodeServiceName))
+	}
+	return filepath.Join(configHome, "systemd", "user", openCodeServiceName)
+}
+
+func resolveOpenCodeContainer(explicit string, explicitSet bool) (string, error) {
+	container := explicit
+	if !explicitSet {
+		if detectInsideToolbx() || detectAtomicLinux() {
+			container = defaultOpenCodeContainer
+		} else {
+			container = ""
+		}
+	}
+	if container != "" && !validContainerNameRe.MatchString(container) {
+		return "", fmt.Errorf("invalid container name %q: must match %s", container, validContainerNameRe.String())
+	}
+	return container, nil
+}
+
+func systemdBinPath(binDir string) (string, error) {
+	absBinDir, err := resolveAbsPath(binDir)
+	if err != nil {
+		return "", fmt.Errorf("resolving bin directory %s: %w", binDir, err)
+	}
+	execBin := filepath.Join(absBinDir, openCodeBinaryName)
+	if !validSystemdPathRe.MatchString(execBin) {
+		return "", fmt.Errorf("opencode binary path %q contains unsupported characters", execBin)
+	}
+	if homeDir, homeErr := os.UserHomeDir(); homeErr == nil && homeDir != "" {
+		cleanHome := filepath.Clean(homeDir)
+		rel, relErr := filepath.Rel(cleanHome, execBin)
+		if relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			execBin = filepath.Join("%h", rel)
+		}
+	}
+	return execBin, nil
+}
+
+func renderOpenCodeServiceUnit(binDir, container string) (string, error) {
+	if container != "" && !validContainerNameRe.MatchString(container) {
+		return "", fmt.Errorf("invalid container name %q", container)
+	}
+	execBin, err := systemdBinPath(binDir)
+	if err != nil {
+		return "", err
+	}
+
+	if container != "" {
+		execStart := fmt.Sprintf(
+			":/usr/bin/fish -c 'set -l c (type -q tbx; and tbx version %s 2>/dev/null; or echo %s); "+
+				"echo -- $c > %%t/opencode-container; "+
+				"exec /usr/bin/toolbox run -c $c /usr/bin/env PATH=%s %s serve --service'",
+			container, container, openCodeToolbxPathEnv, execBin,
+		)
+		execStop := fmt.Sprintf(
+			":/usr/bin/fish -c 'test -s %%t/opencode-container; or exit 0; "+
+				"set -l c (cat %%t/opencode-container); "+
+				"if contains -- $c (podman ps --format \"{{.Names}}\"); "+
+				"/usr/bin/toolbox run -c $c %s service stop; end'",
+			execBin,
+		)
+		return fmt.Sprintf(`[Unit]
+Description=OpenCode Service (toolbx: %s)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%s
+ExecStop=%s
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target
+`, container, execStart, execStop), nil
+	}
+
+	return fmt.Sprintf(`[Unit]
+Description=OpenCode Service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%s serve --service
+ExecStop=%s service stop
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target
+`, execBin, execBin), nil
+}
+
+func runSystemctlStrict(args ...string) error {
+	out, err := runSystemctlUser(args...)
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if msg != "" {
+			return fmt.Errorf("systemctl --user %s failed: %w (%s)", strings.Join(args, " "), err, msg)
+		}
+		return fmt.Errorf("systemctl --user %s failed: %w", strings.Join(args, " "), err)
+	}
+	return nil
+}
+
+func writeFileAtomic(path string, content []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, openCodeDirPerm); err != nil {
+		return fmt.Errorf("creating directory %s: %w", dir, err)
+	}
+	tmpFile, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp.*")
+	if err != nil {
+		return fmt.Errorf("creating temp file in %s: %w", dir, err)
+	}
+	tmpPath := tmpFile.Name()
+	cleanup := func() { _ = os.Remove(tmpPath) }
+
+	if err := tmpFile.Chmod(perm); err != nil {
+		_ = tmpFile.Close()
+		cleanup()
+		return fmt.Errorf("chmod temp file %s: %w", tmpPath, err)
+	}
+	if _, err := tmpFile.Write(content); err != nil {
+		_ = tmpFile.Close()
+		cleanup()
+		return fmt.Errorf("writing temp file %s: %w", tmpPath, err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		cleanup()
+		return fmt.Errorf("closing temp file %s: %w", tmpPath, err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		cleanup()
+		return fmt.Errorf("replacing %s: %w", path, err)
+	}
+	return nil
+}
+
+func installOpenCodeService(unitPath, binDir, container string) error {
+	if !detectLinux() {
+		log.Println("Skipping opencode.service setup on non-Linux OS.")
+		return nil
+	}
+
+	unitContent, err := renderOpenCodeServiceUnit(binDir, container)
+	if err != nil {
+		return err
+	}
+	if writeErr := writeFileAtomic(unitPath, []byte(unitContent), openCodeServiceFilePerm); writeErr != nil {
+		return writeErr
+	}
+	log.Printf("Wrote OpenCode systemd user unit to %s\n", unitPath)
+
+	if reloadErr := runSystemctlStrict("daemon-reload"); reloadErr != nil {
+		if errors.Is(reloadErr, errSystemctlUnavailable) {
+			log.Printf("Warning: %v; enable and start %s manually.\n", reloadErr, openCodeServiceName)
+			return nil
+		}
+		return reloadErr
+	}
+
+	// Stop any pre-existing unmanaged opencode daemon before systemd takes over.
+	if _, activeErr := runSystemctlUser("is-active", "--quiet", openCodeServiceName); activeErr != nil {
+		stopUnmanagedSvc(binDir)
+	}
+
+	if err := runSystemctlStrict("enable", openCodeServiceName); err != nil {
+		return err
+	}
+	if err := runSystemctlStrict("restart", openCodeServiceName); err != nil {
+		return err
+	}
+	log.Printf("Enabled and started %s\n", openCodeServiceName)
+	return nil
+}
+
+func restartOpenCodeServiceIfInstalled(unitPath string) error {
+	if !detectLinux() {
+		return nil
+	}
+	if _, err := os.Stat(unitPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("checking %s: %w", unitPath, err)
+	}
+	if err := runSystemctlStrict("try-restart", openCodeServiceName); err != nil {
+		if errors.Is(err, errSystemctlUnavailable) {
+			log.Printf("Warning: %v; restart %s manually.\n", err, openCodeServiceName)
+			return nil
+		}
+		return err
+	}
+	log.Printf("Restarted %s (if active)\n", openCodeServiceName)
+	return nil
+}
+
+func uninstallOpenCodeService(unitPath string) error {
+	if !detectLinux() {
+		return nil
+	}
+	if _, err := os.Lstat(unitPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("checking %s: %w", unitPath, err)
+	}
+
+	if out, err := runSystemctlUser("disable", "--now", openCodeServiceName); err != nil {
+		if !errors.Is(err, errSystemctlUnavailable) {
+			log.Printf("Warning: systemctl --user disable --now %s: %v (%s)\n",
+				openCodeServiceName, err, strings.TrimSpace(string(out)))
+		}
+	}
+
+	if err := os.Remove(unitPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("removing %s: %w", unitPath, err)
+	}
+	log.Printf("Removed %s\n", unitPath)
+
+	if out, err := runSystemctlUser("daemon-reload"); err != nil && !errors.Is(err, errSystemctlUnavailable) {
+		log.Printf("Warning: systemctl --user daemon-reload: %v (%s)\n", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
 func uninstallOpenCode(opencodeDir, binDir string) error {
 	dstBin := filepath.Join(utils.NormalizePath(binDir), openCodeBinaryName)
 	if err := os.Remove(dstBin); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -118,17 +404,39 @@ func uninstallOpenCode(opencodeDir, binDir string) error {
 // Install and configure OpenCode CLI.
 func opencode(cmd *cobra.Command, _ []string) {
 	binDir := utils.GetStringFlag(cmd, "bin-dir")
-	if utils.GetBoolFlag(cmd, "install") {
+	installFlag := utils.GetBoolFlag(cmd, "install")
+	configFlag := utils.GetBoolFlag(cmd, "config")
+	uninstallFlag := utils.GetBoolFlag(cmd, "uninstall")
+	unitPath := openCodeServicePath()
+
+	if installFlag {
 		utils.RunCmd("set -o pipefail; curl -fsSL https://opencode.ai/v2/install | bash -s -- --no-modify-path")
 		if err := linkOpenCodeBinary(defaultOpenCodeSrcBin, binDir); err != nil {
 			log.Fatal(err)
 		}
 		log.Printf("Linked OpenCode binary to %s\n", filepath.Join(utils.NormalizePath(binDir), openCodeBinaryName))
+		if !configFlag {
+			if err := restartOpenCodeServiceIfInstalled(unitPath); err != nil {
+				log.Fatal(err)
+			}
+		}
 	}
-	if utils.GetBoolFlag(cmd, "config") {
-		log.Println("No OpenCode configuration in icon-data yet; skipping --config.")
+	if configFlag {
+		container, err := resolveOpenCodeContainer(
+			utils.GetStringFlag(cmd, "container"),
+			cmd.Flags().Changed("container"),
+		)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err := installOpenCodeService(unitPath, binDir, container); err != nil {
+			log.Fatal(err)
+		}
 	}
-	if utils.GetBoolFlag(cmd, "uninstall") {
+	if uninstallFlag {
+		if err := uninstallOpenCodeService(unitPath); err != nil {
+			log.Fatal(err)
+		}
 		if err := uninstallOpenCode(defaultOpenCodeDir, binDir); err != nil {
 			log.Fatal(err)
 		}
@@ -144,8 +452,13 @@ func newOpenCodeCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolP("install", "i", false, "Install OpenCode CLI.")
 	cmd.Flags().BoolP("uninstall", "u", false, "Uninstall OpenCode CLI.")
-	cmd.Flags().BoolP("config", "c", false, "Configure OpenCode CLI.")
+	cmd.Flags().BoolP("config", "c", false, "Configure OpenCode CLI (install and enable opencode.service).")
 	cmd.Flags().String("bin-dir", defaultOpenCodeBinDir, "Destination directory for the opencode symlink.")
+	cmd.Flags().String(
+		"container",
+		"",
+		"Toolbx container name for opencode.service (auto-defaults to jupyterhub-ds on toolbx/Atomic Linux; pass '' for native).",
+	)
 	return cmd
 }
 
