@@ -126,18 +126,41 @@ func TestRenderPaseoServiceUnit_ToolbxAndNative(t *testing.T) {
 func TestInstallAndUninstallPaseoPackage(t *testing.T) {
 	stubPaseoEnv(t)
 
+	prefix := filepath.Join(t.TempDir(), "local[1]")
+	bundledClaude := filepath.Join(
+		prefix, "lib", "node_modules", "@getpaseo", "cli",
+		"node_modules", "@anthropic-ai", "claude-agent-sdk-linux-x64", "claude",
+	)
+	keepFile := filepath.Join(filepath.Dir(bundledClaude), "package.json")
+
 	var npmCalls [][]string
 	paseoRunNPM = func(args ...string) error {
 		npmCalls = append(npmCalls, slices.Clone(args))
+		if len(args) > 0 && args[0] == "install" {
+			if _, err := os.Stat(prefix); err != nil {
+				t.Fatalf("expected prefix dir created before npm install: %v", err)
+			}
+			if err := os.MkdirAll(filepath.Dir(bundledClaude), 0o700); err != nil {
+				t.Fatalf("mkdir bundled claude dir: %v", err)
+			}
+			if err := os.WriteFile(bundledClaude, []byte("fake-claude"), 0o600); err != nil {
+				t.Fatalf("write bundled claude: %v", err)
+			}
+			if err := os.WriteFile(keepFile, []byte("{}"), 0o600); err != nil {
+				t.Fatalf("write keepFile: %v", err)
+			}
+		}
 		return nil
 	}
 
-	prefix := filepath.Join(t.TempDir(), "local")
 	if err := installPaseoPackage(prefix); err != nil {
 		t.Fatalf("installPaseoPackage failed: %v", err)
 	}
-	if _, err := os.Stat(prefix); err != nil {
-		t.Fatalf("expected prefix dir created: %v", err)
+	if _, err := os.Lstat(bundledClaude); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected bundled claude binary to be removed, got err=%v", err)
+	}
+	if _, err := os.Stat(keepFile); err != nil {
+		t.Fatalf("expected sibling package.json to remain intact, got err=%v", err)
 	}
 	if err := uninstallPaseoPackage(prefix); err != nil {
 		t.Fatalf("uninstallPaseoPackage failed: %v", err)

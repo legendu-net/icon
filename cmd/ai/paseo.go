@@ -176,6 +176,40 @@ func paseoRunSystemctlStrict(args ...string) error {
 	return nil
 }
 
+func removeBundledPaseoClaudeBinaries(absPrefix string) error {
+	anthropicDir := filepath.Join(
+		absPrefix, "lib", "node_modules", "@getpaseo", "cli", "node_modules", "@anthropic-ai",
+	)
+	entries, err := os.ReadDir(anthropicDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("reading %s: %w", anthropicDir, err)
+	}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), "claude-agent-sdk-") {
+			continue
+		}
+		candidate := filepath.Join(anthropicDir, entry.Name(), "claude")
+		info, statErr := os.Lstat(candidate)
+		if statErr != nil {
+			if errors.Is(statErr, os.ErrNotExist) {
+				continue
+			}
+			return fmt.Errorf("checking bundled claude binary %s: %w", candidate, statErr)
+		}
+		if info.IsDir() {
+			continue
+		}
+		if rmErr := os.Remove(candidate); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			return fmt.Errorf("removing bundled claude binary %s: %w", candidate, rmErr)
+		}
+		log.Printf("Removed unused bundled Claude binary %s\n", candidate)
+	}
+	return nil
+}
+
 func installPaseoPackage(prefix string) error {
 	absPrefix, err := resolvePaseoPrefix(prefix)
 	if err != nil {
@@ -184,7 +218,10 @@ func installPaseoPackage(prefix string) error {
 	if err := os.MkdirAll(absPrefix, paseoDirPerm); err != nil {
 		return fmt.Errorf("creating prefix directory %s: %w", absPrefix, err)
 	}
-	return paseoRunNPM("install", "-g", "--prefix", absPrefix, paseoNPMPackage)
+	if err := paseoRunNPM("install", "-g", "--prefix", absPrefix, paseoNPMPackage); err != nil {
+		return err
+	}
+	return removeBundledPaseoClaudeBinaries(absPrefix)
 }
 
 func uninstallPaseoPackage(prefix string) error {
