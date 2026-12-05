@@ -65,7 +65,7 @@ func loadAgentsConfig(agentsDir string) (agentsConfig, error) {
 	for i, skill := range raw.ExternalSkills {
 		name := strings.TrimSpace(skill.Name)
 		source := strings.TrimSpace(skill.Source)
-		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
+		if name == "" || name == "." || name == parentDirRef || strings.ContainsAny(name, `/\`) {
 			return agentsConfig{}, fmt.Errorf("invalid external skill name %q at index %d in %s", skill.Name, i, manifestPath)
 		}
 		if source == "" || strings.HasPrefix(source, "-") {

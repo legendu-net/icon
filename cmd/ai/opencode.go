@@ -24,6 +24,7 @@ const (
 	defaultOpenCodeContainer = "jupyterhub-ds"
 	openCodeDirPerm          = 0o750
 	openCodeServiceFilePerm  = 0o600
+	parentDirRef             = ".."
 	toolboxEnvMarkerPath     = "/run/.toolboxenv"
 	openCodeToolbxPathEnv    = "%h/.gemini/antigravity-cli/bin:%h/go/bin:%h/.cargo/bin:%h/.local/bin:" +
 		"/usr/local/cargo/bin:/usr/local/go/bin:/opt/venv/bin:/usr/local/bin:/usr/bin:" +
@@ -189,38 +190,41 @@ func systemdBinPath(binDir string) (string, error) {
 	if homeDir, homeErr := os.UserHomeDir(); homeErr == nil && homeDir != "" {
 		cleanHome := filepath.Clean(homeDir)
 		rel, relErr := filepath.Rel(cleanHome, execBin)
-		if relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		if relErr == nil && rel != parentDirRef && !strings.HasPrefix(rel, parentDirRef+string(filepath.Separator)) {
 			execBin = filepath.Join("%h", rel)
 		}
 	}
 	return execBin, nil
 }
 
-func renderOpenCodeServiceUnit(binDir, container string) (string, error) {
+type systemdUnitSpec struct {
+	description   string
+	containerFile string
+	startArgs     string
+	stopArgs      string
+	toolbxPathEnv string
+}
+
+func renderSystemdUserUnit(spec *systemdUnitSpec, execBin, container string) (string, error) {
 	if container != "" && !validContainerNameRe.MatchString(container) {
 		return "", fmt.Errorf("invalid container name %q", container)
 	}
-	execBin, err := systemdBinPath(binDir)
-	if err != nil {
-		return "", err
-	}
-
 	if container != "" {
 		execStart := fmt.Sprintf(
 			":/usr/bin/fish -c 'set -l c (type -q tbx; and tbx version %s 2>/dev/null; or echo %s); "+
-				"echo -- $c > %%t/opencode-container; "+
-				"exec /usr/bin/toolbox run -c $c /usr/bin/env PATH=%s %s serve --service'",
-			container, container, openCodeToolbxPathEnv, execBin,
+				"echo -- $c > %%t/%s; "+
+				"exec /usr/bin/toolbox run -c $c /usr/bin/env PATH=%s %s %s'",
+			container, container, spec.containerFile, spec.toolbxPathEnv, execBin, spec.startArgs,
 		)
 		execStop := fmt.Sprintf(
-			":/usr/bin/fish -c 'test -s %%t/opencode-container; or exit 0; "+
-				"set -l c (cat %%t/opencode-container); "+
+			":/usr/bin/fish -c 'test -s %%t/%s; or exit 0; "+
+				"set -l c (cat %%t/%s); "+
 				"if contains -- $c (podman ps --format \"{{.Names}}\"); "+
-				"/usr/bin/toolbox run -c $c %s service stop; end'",
-			execBin,
+				"/usr/bin/toolbox run -c $c %s %s; end'",
+			spec.containerFile, spec.containerFile, execBin, spec.stopArgs,
 		)
 		return fmt.Sprintf(`[Unit]
-Description=OpenCode Service (toolbx: %s)
+Description=%s (toolbx: %s)
 After=network-online.target
 Wants=network-online.target
 
@@ -234,25 +238,39 @@ TimeoutStopSec=30
 
 [Install]
 WantedBy=default.target
-`, container, execStart, execStop), nil
+`, spec.description, container, execStart, execStop), nil
 	}
 
 	return fmt.Sprintf(`[Unit]
-Description=OpenCode Service
+Description=%s
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=%s serve --service
-ExecStop=%s service stop
+ExecStart=%s %s
+ExecStop=%s %s
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=30
 
 [Install]
 WantedBy=default.target
-`, execBin, execBin), nil
+`, spec.description, execBin, spec.startArgs, execBin, spec.stopArgs), nil
+}
+
+func renderOpenCodeServiceUnit(binDir, container string) (string, error) {
+	execBin, err := systemdBinPath(binDir)
+	if err != nil {
+		return "", err
+	}
+	return renderSystemdUserUnit(&systemdUnitSpec{
+		description:   "OpenCode Service",
+		containerFile: "opencode-container",
+		startArgs:     "serve --service",
+		stopArgs:      "service stop",
+		toolbxPathEnv: openCodeToolbxPathEnv,
+	}, execBin, container)
 }
 
 func runSystemctlStrict(args ...string) error {
@@ -359,8 +377,13 @@ func restartOpenCodeServiceIfInstalled(unitPath string) error {
 	return nil
 }
 
-func uninstallOpenCodeService(unitPath string) error {
-	if !detectLinux() {
+func uninstallSystemdUserUnit(
+	unitPath, serviceName string,
+	isLinux func() bool,
+	runSystemctl func(...string) ([]byte, error),
+	errUnavailable error,
+) error {
+	if !isLinux() {
 		return nil
 	}
 	if _, err := os.Lstat(unitPath); err != nil {
@@ -370,10 +393,10 @@ func uninstallOpenCodeService(unitPath string) error {
 		return fmt.Errorf("checking %s: %w", unitPath, err)
 	}
 
-	if out, err := runSystemctlUser("disable", "--now", openCodeServiceName); err != nil {
-		if !errors.Is(err, errSystemctlUnavailable) {
+	if out, err := runSystemctl("disable", "--now", serviceName); err != nil {
+		if !errors.Is(err, errUnavailable) {
 			log.Printf("Warning: systemctl --user disable --now %s: %v (%s)\n",
-				openCodeServiceName, err, strings.TrimSpace(string(out)))
+				serviceName, err, strings.TrimSpace(string(out)))
 		}
 	}
 
@@ -382,10 +405,14 @@ func uninstallOpenCodeService(unitPath string) error {
 	}
 	log.Printf("Removed %s\n", unitPath)
 
-	if out, err := runSystemctlUser("daemon-reload"); err != nil && !errors.Is(err, errSystemctlUnavailable) {
+	if out, err := runSystemctl("daemon-reload"); err != nil && !errors.Is(err, errUnavailable) {
 		log.Printf("Warning: systemctl --user daemon-reload: %v (%s)\n", err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+func uninstallOpenCodeService(unitPath string) error {
+	return uninstallSystemdUserUnit(unitPath, openCodeServiceName, detectLinux, runSystemctlUser, errSystemctlUnavailable)
 }
 
 func uninstallOpenCode(opencodeDir, binDir string) error {

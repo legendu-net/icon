@@ -143,7 +143,7 @@ func paseoSystemdBinPath(prefix string) (string, error) {
 	if homeDir, homeErr := os.UserHomeDir(); homeErr == nil && homeDir != "" {
 		cleanHome := filepath.Clean(homeDir)
 		rel, relErr := filepath.Rel(cleanHome, execBin)
-		if relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		if relErr == nil && rel != parentDirRef && !strings.HasPrefix(rel, parentDirRef+string(filepath.Separator)) {
 			execBin = filepath.Join("%h", rel)
 		}
 	}
@@ -151,62 +151,17 @@ func paseoSystemdBinPath(prefix string) (string, error) {
 }
 
 func renderPaseoServiceUnit(prefix, container string) (string, error) {
-	if container != "" && !paseoValidContainerRe.MatchString(container) {
-		return "", fmt.Errorf("invalid container name %q", container)
-	}
 	execBin, err := paseoSystemdBinPath(prefix)
 	if err != nil {
 		return "", err
 	}
-
-	if container != "" {
-		execStart := fmt.Sprintf(
-			":/usr/bin/fish -c 'set -l c (type -q tbx; and tbx version %s 2>/dev/null; or echo %s); "+
-				"echo -- $c > %%t/paseo-container; "+
-				"exec /usr/bin/toolbox run -c $c /usr/bin/env PATH=%s %s daemon run'",
-			container, container, paseoToolbxPathEnv, execBin,
-		)
-		execStop := fmt.Sprintf(
-			":/usr/bin/fish -c 'test -s %%t/paseo-container; or exit 0; "+
-				"set -l c (cat %%t/paseo-container); "+
-				"if contains -- $c (podman ps --format \"{{.Names}}\"); "+
-				"/usr/bin/toolbox run -c $c %s daemon stop; end'",
-			execBin,
-		)
-		return fmt.Sprintf(`[Unit]
-Description=Paseo Daemon (toolbx: %s)
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-ExecStart=%s
-ExecStop=%s
-Restart=on-failure
-RestartSec=5
-TimeoutStopSec=30
-
-[Install]
-WantedBy=default.target
-`, container, execStart, execStop), nil
-	}
-
-	return fmt.Sprintf(`[Unit]
-Description=Paseo Daemon
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-ExecStart=%s daemon run
-ExecStop=%s daemon stop
-Restart=on-failure
-RestartSec=5
-TimeoutStopSec=30
-
-[Install]
-WantedBy=default.target
-`, execBin, execBin), nil
+	return renderSystemdUserUnit(&systemdUnitSpec{
+		description:   "Paseo Daemon",
+		containerFile: "paseo-container",
+		startArgs:     "daemon run",
+		stopArgs:      "daemon stop",
+		toolbxPathEnv: paseoToolbxPathEnv,
+	}, execBin, container)
 }
 
 func paseoRunSystemctlStrict(args ...string) error {
@@ -217,39 +172,6 @@ func paseoRunSystemctlStrict(args ...string) error {
 			return fmt.Errorf("systemctl --user %s failed: %w (%s)", strings.Join(args, " "), err, msg)
 		}
 		return fmt.Errorf("systemctl --user %s failed: %w", strings.Join(args, " "), err)
-	}
-	return nil
-}
-
-func paseoWriteFileAtomic(path string, content []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, paseoDirPerm); err != nil {
-		return fmt.Errorf("creating directory %s: %w", dir, err)
-	}
-	tmpFile, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp.*")
-	if err != nil {
-		return fmt.Errorf("creating temp file in %s: %w", dir, err)
-	}
-	tmpPath := tmpFile.Name()
-	cleanup := func() { _ = os.Remove(tmpPath) }
-
-	if err := tmpFile.Chmod(perm); err != nil {
-		_ = tmpFile.Close()
-		cleanup()
-		return fmt.Errorf("chmod temp file %s: %w", tmpPath, err)
-	}
-	if _, err := tmpFile.Write(content); err != nil {
-		_ = tmpFile.Close()
-		cleanup()
-		return fmt.Errorf("writing temp file %s: %w", tmpPath, err)
-	}
-	if err := tmpFile.Close(); err != nil {
-		cleanup()
-		return fmt.Errorf("closing temp file %s: %w", tmpPath, err)
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		cleanup()
-		return fmt.Errorf("replacing %s: %w", path, err)
 	}
 	return nil
 }
@@ -283,7 +205,7 @@ func installPaseoService(unitPath, prefix, container string) error {
 	if err != nil {
 		return err
 	}
-	if writeErr := paseoWriteFileAtomic(unitPath, []byte(unitContent), paseoServiceFilePerm); writeErr != nil {
+	if writeErr := writeFileAtomic(unitPath, []byte(unitContent), paseoServiceFilePerm); writeErr != nil {
 		return writeErr
 	}
 	log.Printf("Wrote Paseo systemd user unit to %s\n", unitPath)
@@ -332,32 +254,13 @@ func restartPaseoServiceIfInstalled(unitPath string) error {
 }
 
 func uninstallPaseoService(unitPath string) error {
-	if !paseoDetectLinux() {
-		return nil
-	}
-	if _, err := os.Lstat(unitPath); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return fmt.Errorf("checking %s: %w", unitPath, err)
-	}
-
-	if out, err := paseoRunSystemctl("disable", "--now", paseoServiceName); err != nil {
-		if !errors.Is(err, errPaseoSystemctlUnavailable) {
-			log.Printf("Warning: systemctl --user disable --now %s: %v (%s)\n",
-				paseoServiceName, err, strings.TrimSpace(string(out)))
-		}
-	}
-
-	if err := os.Remove(unitPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("removing %s: %w", unitPath, err)
-	}
-	log.Printf("Removed %s\n", unitPath)
-
-	if out, err := paseoRunSystemctl("daemon-reload"); err != nil && !errors.Is(err, errPaseoSystemctlUnavailable) {
-		log.Printf("Warning: systemctl --user daemon-reload: %v (%s)\n", err, strings.TrimSpace(string(out)))
-	}
-	return nil
+	return uninstallSystemdUserUnit(
+		unitPath,
+		paseoServiceName,
+		paseoDetectLinux,
+		paseoRunSystemctl,
+		errPaseoSystemctlUnavailable,
+	)
 }
 
 func runPaseo(
