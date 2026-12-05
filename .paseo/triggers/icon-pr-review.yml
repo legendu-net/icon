@@ -100,7 +100,8 @@ run:
        - If safe to merge automatically: use `event=APPROVE` and end the review body with `AUTO_MERGE_APPROVED` alone on its own final line, exact and verbatim, and nowhere else in the body.
        - If blocking issues are found: use `event=REQUEST_CHANGES` and do NOT include `AUTO_MERGE_APPROVED` anywhere in the review body.
        - If the API call fails with a non-stale error, fall back to `gh pr review <number> --repo legendu-net/icon --body-file -` (`--approve` or `--request-changes`, passing the body over stdin via a single-quoted heredoc), and if that also fails, fall back to posting the review via the `reply` tool.
-    8. Always call `finish_execution` when done.
+       - If the formal PR review succeeded (via `gh api` or `gh pr review`), do NOT call the `reply` tool — posting via `reply` creates a duplicate PR comment.
+    8. Always call `finish_execution` when done (without calling `reply` unless Step 7 fell back to it).
 
     Event context:
     ${{ paseo.context }}
