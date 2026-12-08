@@ -40,6 +40,7 @@ var commandConfigs = []func(*cobra.Command){
 	dev.ConfigJjCmd,
 	dev.ConfigPerfCmd,
 	dev.ConfigPytypeCmd,
+	dev.ConfigReposcanCmd,
 	dev.ConfigRustCmd,
 	dev.ConfigDenoCmd,
 	filesystem.ConfigRipCmd,
