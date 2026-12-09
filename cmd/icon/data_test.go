@@ -83,14 +83,19 @@ func TestSyncSubRepos_MissingManifest(t *testing.T) {
 }
 
 func TestSyncSubRepos_WithAndWithoutBranch(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+
 	srcRepo := createTempGitRepo(t, "main", "feature")
 	baseDir := t.TempDir()
 
 	manifest := fmt.Sprintf(`with_branch:
   url: %s
   branch: feature
+  dest: ~/with_branch
 default_branch:
   url: %s
+  dest: ~/default_branch
 `, srcRepo, srcRepo)
 
 	if err := os.WriteFile(filepath.Join(baseDir, "repos.yaml"), []byte(manifest), 0o600); err != nil {
@@ -101,7 +106,7 @@ default_branch:
 		t.Fatalf("syncSubRepos failed: %v", err)
 	}
 
-	gotFeature, err := os.ReadFile(filepath.Join(baseDir, "with_branch", "branch.txt"))
+	gotFeature, err := os.ReadFile(filepath.Join(fakeHome, "with_branch", "branch.txt"))
 	if err != nil {
 		t.Fatalf("read with_branch/branch.txt: %v", err)
 	}
@@ -109,7 +114,7 @@ default_branch:
 		t.Fatalf("expected feature branch content, got %q", string(gotFeature))
 	}
 
-	gotDefault, err := os.ReadFile(filepath.Join(baseDir, "default_branch", "branch.txt"))
+	gotDefault, err := os.ReadFile(filepath.Join(fakeHome, "default_branch", "branch.txt"))
 	if err != nil {
 		t.Fatalf("read default_branch/branch.txt: %v", err)
 	}
@@ -119,6 +124,9 @@ default_branch:
 }
 
 func TestSyncSubRepos_ValidationErrors(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+
 	cases := []struct {
 		name     string
 		manifest string
@@ -127,12 +135,14 @@ func TestSyncSubRepos_ValidationErrors(t *testing.T) {
 			name: "empty URL",
 			manifest: `fish:
   url: ""
+  dest: ~/.config/fish
 `,
 		},
 		{
 			name: "URL starting with dash",
 			manifest: `fish:
   url: --upload-pack=evil
+  dest: ~/.config/fish
 `,
 		},
 		{
@@ -140,36 +150,27 @@ func TestSyncSubRepos_ValidationErrors(t *testing.T) {
 			manifest: `fish:
   url: https://example.com/repo.git
   branch: --evil
+  dest: ~/.config/fish
 `,
 		},
 		{
-			name: "absolute path key",
-			manifest: `/tmp/escape:
+			name: "missing dest",
+			manifest: `fish:
   url: https://example.com/repo.git
 `,
 		},
 		{
-			name: "dot key",
-			manifest: `".":
+			name: "blank dest",
+			manifest: `fish:
   url: https://example.com/repo.git
-`,
-		},
-		{
-			name: "parent traversal key",
-			manifest: `"../escape":
-  url: https://example.com/repo.git
-`,
-		},
-		{
-			name: "nested parent traversal key",
-			manifest: `"a/../../escape":
-  url: https://example.com/repo.git
+  dest: "   "
 `,
 		},
 		{
 			name: "empty key",
 			manifest: `"":
   url: https://example.com/repo.git
+  dest: ~/.config/fish
 `,
 		},
 		{
@@ -180,8 +181,10 @@ func TestSyncSubRepos_ValidationErrors(t *testing.T) {
 			name: "duplicate normalized target paths",
 			manifest: `fish:
   url: https://example.com/repo1.git
-"./fish":
+  dest: ~/.config/fish
+fish_dup:
   url: https://example.com/repo2.git
+  dest: ~/.config/./fish
 `,
 		},
 	}
@@ -199,32 +202,17 @@ func TestSyncSubRepos_ValidationErrors(t *testing.T) {
 	}
 }
 
-func TestSyncSubRepos_SymlinkEscape(t *testing.T) {
-	outsideDir := t.TempDir()
-	baseDir := t.TempDir()
-	if err := os.Symlink(outsideDir, filepath.Join(baseDir, "link")); err != nil {
-		t.Fatalf("create symlink: %v", err)
-	}
-
-	manifest := `link/subrepo:
-  url: https://example.com/repo.git
-`
-	if err := os.WriteFile(filepath.Join(baseDir, "repos.yaml"), []byte(manifest), 0o600); err != nil {
-		t.Fatalf("write repos.yaml: %v", err)
-	}
-
-	if _, err := syncSubRepos(baseDir, false, nil); err == nil {
-		t.Fatalf("expected error for symlink escape, got nil")
-	}
-}
-
 func TestSyncSubRepos_NonExistentBranch(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+
 	srcRepo := createTempGitRepo(t, "main", "")
 	baseDir := t.TempDir()
 
 	manifest := fmt.Sprintf(`broken:
   url: %s
   branch: does-not-exist
+  dest: ~/broken
 `, srcRepo)
 	if err := os.WriteFile(filepath.Join(baseDir, "repos.yaml"), []byte(manifest), 0o600); err != nil {
 		t.Fatalf("write repos.yaml: %v", err)
@@ -276,6 +264,8 @@ func TestSyncSubRepos_DestValidation(t *testing.T) {
 		name string
 		dest string
 	}{
+		{name: "empty dest", dest: ""},
+		{name: "whitespace dest", dest: "   "},
 		{name: "home itself tilde", dest: "~"},
 		{name: "home itself abs", dest: fakeHome},
 		{name: "outside home", dest: outsideDir},
@@ -307,18 +297,27 @@ func TestSyncSubRepos_DestOverlapValidation(t *testing.T) {
 	t.Setenv("HOME", fakeHome)
 	srcRepo := createTempGitRepo(t, "main", "")
 
-	t.Run("dest equals or contains baseDir", func(t *testing.T) {
+	t.Run("dest inside, equals, or contains baseDir", func(t *testing.T) {
 		baseDir := filepath.Join(fakeHome, ".config", "icon-data")
 		if err := os.MkdirAll(baseDir, 0o700); err != nil {
 			t.Fatalf("mkdir baseDir: %v", err)
 		}
-		for _, badDest := range []string{"~/.config/icon-data", "~/.config"} {
+		if err := os.Symlink(baseDir, filepath.Join(fakeHome, "icon-data-link")); err != nil {
+			t.Fatalf("create symlink to baseDir: %v", err)
+		}
+		for _, badDest := range []string{
+			"~/.config/icon-data",
+			"~/.config",
+			"~/.config/icon-data/fish",
+			"~/.config/icon-data/a/b",
+			"~/icon-data-link/fish",
+		} {
 			manifest := fmt.Sprintf("agents:\n  url: %s\n  dest: %q\n", srcRepo, badDest)
 			if err := os.WriteFile(filepath.Join(baseDir, "repos.yaml"), []byte(manifest), 0o600); err != nil {
 				t.Fatalf("write repos.yaml: %v", err)
 			}
 			if _, err := syncSubRepos(baseDir, false, nil); err == nil {
-				t.Fatalf("expected error when dest %q equals/contains baseDir", badDest)
+				t.Fatalf("expected error when dest %q is inside/equals/contains baseDir", badDest)
 			}
 		}
 	})
@@ -501,6 +500,9 @@ func TestSyncRepo_NonGitDirHandling(t *testing.T) {
 }
 
 func TestSyncSubRepos_NamedFiltering(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+
 	repoA, _ := createBareRepoWithWorktree(t, "repo-a")
 	repoB, _ := createBareRepoWithWorktree(t, "repo-b")
 	baseDir := t.TempDir()
@@ -508,9 +510,11 @@ func TestSyncSubRepos_NamedFiltering(t *testing.T) {
 	manifest := fmt.Sprintf(`alpha:
   url: %s
   branch: main
+  dest: ~/alpha
 beta:
   url: %s
   branch: main
+  dest: ~/beta
 `, repoA, repoB)
 	if err := os.WriteFile(filepath.Join(baseDir, "repos.yaml"), []byte(manifest), 0o600); err != nil {
 		t.Fatalf("write repos.yaml: %v", err)
@@ -519,10 +523,10 @@ beta:
 	if _, err := syncSubRepos(baseDir, false, []string{"alpha"}); err != nil {
 		t.Fatalf("syncSubRepos filtered failed: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(baseDir, "alpha", "content.txt")); err != nil {
+	if _, err := os.Stat(filepath.Join(fakeHome, "alpha", "content.txt")); err != nil {
 		t.Fatalf("expected alpha to be synced: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(baseDir, "beta")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(fakeHome, "beta")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected beta NOT to be synced when filtering for alpha, stat err=%v", err)
 	}
 
@@ -565,6 +569,9 @@ func TestSyncRepo_RemoteURLUpdateDefaultBranchChanged(t *testing.T) {
 }
 
 func TestSyncConfigData_ForceNamedPreservesSiblingsAndMode0700(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+
 	parentBare, parentWork := createBareRepoWithWorktree(t, "parent")
 	subA, _ := createBareRepoWithWorktree(t, "sub-a")
 	subB, _ := createBareRepoWithWorktree(t, "sub-b")
@@ -572,9 +579,11 @@ func TestSyncConfigData_ForceNamedPreservesSiblingsAndMode0700(t *testing.T) {
 	manifest := fmt.Sprintf(`alpha:
   url: %s
   branch: main
+  dest: ~/alpha
 beta:
   url: %s
   branch: main
+  dest: ~/beta
 `, subA, subB)
 	if err := os.WriteFile(filepath.Join(parentWork, "repos.yaml"), []byte(manifest), 0o600); err != nil {
 		t.Fatalf("write repos.yaml: %v", err)
@@ -583,7 +592,7 @@ beta:
 	runGit(t, parentWork, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "add repos.yaml")
 	runGit(t, parentWork, "push", "origin", "main")
 
-	dataDir := filepath.Join(t.TempDir(), "icon-data")
+	dataDir := filepath.Join(fakeHome, ".config", "icon-data")
 	if err := syncConfigData(dataDir, parentBare, false, false, nil); err != nil {
 		t.Fatalf("initial syncConfigData failed: %v", err)
 	}
@@ -600,10 +609,10 @@ beta:
 	if err = syncConfigData(dataDir, parentBare, false, true, []string{"alpha"}); err != nil {
 		t.Fatalf("force-named syncConfigData failed: %v", err)
 	}
-	if _, err = os.Stat(filepath.Join(dataDir, "alpha", "content.txt")); err != nil {
+	if _, err = os.Stat(filepath.Join(fakeHome, "alpha", "content.txt")); err != nil {
 		t.Fatalf("expected alpha to exist after forced sync: %v", err)
 	}
-	if _, err = os.Stat(filepath.Join(dataDir, "beta", "content.txt")); err != nil {
+	if _, err = os.Stat(filepath.Join(fakeHome, "beta", "content.txt")); err != nil {
 		t.Fatalf("expected sibling beta to be preserved after `icon data --force alpha`: %v", err)
 	}
 }
@@ -795,9 +804,11 @@ func TestFetchConfigData_DoesNotSyncSubRepos(t *testing.T) {
 	manifest := fmt.Sprintf(`fish:
   url: %s
   branch: main
+  dest: ~/.config/fish
 private_ssh:
   url: git@invalid.example.invalid:org/private.git
   branch: main
+  dest: ~/private_ssh
 agents:
   url: %s
   branch: main
@@ -838,8 +849,8 @@ agents:
 	}
 
 	for _, unexpected := range []string{
-		filepath.Join(dataDir, "fish"),
-		filepath.Join(dataDir, "private_ssh"),
+		filepath.Join(fakeHome, ".config", "fish"),
+		filepath.Join(fakeHome, "private_ssh"),
 		filepath.Join(fakeHome, ".agents"),
 	} {
 		if _, statErr := os.Stat(unexpected); !errors.Is(statErr, os.ErrNotExist) {
@@ -859,6 +870,7 @@ func TestEnsureNamedRepo_ClonesMissingAndSkipsExisting(t *testing.T) {
 	manifest := fmt.Sprintf(`fish:
   url: %s
   branch: main
+  dest: ~/.config/fish
 agents:
   url: %s
   branch: main
@@ -933,7 +945,7 @@ func TestEnsureNamedRepo_NotFound(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "repos.yaml"), []byte("fish:\n  url: https://example.com/fish.git\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "repos.yaml"), []byte("fish:\n  url: https://example.com/fish.git\n  dest: ~/.config/fish\n"), 0o600); err != nil {
 		t.Fatalf("write repos.yaml: %v", err)
 	}
 	if _, err := ensureNamedRepo(dir, "unknown"); !errors.Is(err, ErrRepoNotFound) {
@@ -953,9 +965,11 @@ func TestSyncConfigData_AllAndNamedRepos(t *testing.T) {
 	manifest := fmt.Sprintf(`fish:
   url: %s
   branch: main
+  dest: ~/.config/fish
 nvim:
   url: %s
   branch: main
+  dest: ~/.config/nvim
 agents:
   url: %s
   branch: main
@@ -974,11 +988,11 @@ agents:
 	if err := syncConfigData(dataDir, parentBare, false, false, []string{"fish"}); err != nil {
 		t.Fatalf("syncConfigData(fish) failed: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dataDir, "fish", "content.txt")); err != nil {
+	if _, err := os.Stat(filepath.Join(fakeHome, ".config", "fish", "content.txt")); err != nil {
 		t.Fatalf("expected fish to be synced: %v", err)
 	}
 	for _, unexpected := range []string{
-		filepath.Join(dataDir, "nvim"),
+		filepath.Join(fakeHome, ".config", "nvim"),
 		filepath.Join(fakeHome, ".agents"),
 	} {
 		if _, err := os.Stat(unexpected); !errors.Is(err, os.ErrNotExist) {
@@ -986,13 +1000,13 @@ agents:
 		}
 	}
 
-	// Simulate `icon data` (no args): all repos (both in-tree and dest:) should be synced.
+	// Simulate `icon data` (no args): all repos should be synced.
 	if err := syncConfigData(dataDir, parentBare, false, false, nil); err != nil {
 		t.Fatalf("syncConfigData(all) failed: %v", err)
 	}
 	for _, expected := range []string{
-		filepath.Join(dataDir, "fish", "content.txt"),
-		filepath.Join(dataDir, "nvim", "content.txt"),
+		filepath.Join(fakeHome, ".config", "fish", "content.txt"),
+		filepath.Join(fakeHome, ".config", "nvim", "content.txt"),
 		filepath.Join(fakeHome, ".agents", "content.txt"),
 	} {
 		if _, err := os.Stat(expected); err != nil {
@@ -1002,6 +1016,9 @@ agents:
 }
 
 func TestSyncSubRepos_ContinuesOnErrorAndReportsAll(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+
 	fishBare, _ := createBareRepoWithWorktree(t, "fish-v1")
 	nvimBare, _ := createBareRepoWithWorktree(t, "nvim-v1")
 	missingA := filepath.Join(t.TempDir(), "missing-agents")
@@ -1011,15 +1028,19 @@ func TestSyncSubRepos_ContinuesOnErrorAndReportsAll(t *testing.T) {
 	manifest := fmt.Sprintf(`agents:
   url: %s
   branch: main
+  dest: ~/.agents
 fish:
   url: %s
   branch: main
+  dest: ~/.config/fish
 middle_fail:
   url: %s
   branch: main
+  dest: ~/middle_fail
 nvim:
   url: %s
   branch: main
+  dest: ~/.config/nvim
 `, missingA, fishBare, missingM, nvimBare)
 	if err := os.WriteFile(filepath.Join(baseDir, "repos.yaml"), []byte(manifest), 0o600); err != nil {
 		t.Fatalf("write repos.yaml: %v", err)
@@ -1036,8 +1057,8 @@ nvim:
 	}
 
 	for _, expected := range []string{
-		filepath.Join(baseDir, "fish", "content.txt"),
-		filepath.Join(baseDir, "nvim", "content.txt"),
+		filepath.Join(fakeHome, ".config", "fish", "content.txt"),
+		filepath.Join(fakeHome, ".config", "nvim", "content.txt"),
 	} {
 		if _, statErr := os.Stat(expected); statErr != nil {
 			t.Fatalf("expected %s to be synced despite earlier failure: %v", expected, statErr)
@@ -1046,6 +1067,9 @@ nvim:
 }
 
 func TestSyncConfigData_ForceContinuesAfterSubRepoFailure(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+
 	parentBare, parentWork := createBareRepoWithWorktree(t, "parent")
 	fishBare, _ := createBareRepoWithWorktree(t, "fish-v1")
 	nvimBare, _ := createBareRepoWithWorktree(t, "nvim-v1")
@@ -1054,12 +1078,15 @@ func TestSyncConfigData_ForceContinuesAfterSubRepoFailure(t *testing.T) {
 	manifest := fmt.Sprintf(`agents:
   url: %s
   branch: main
+  dest: ~/.agents
 fish:
   url: %s
   branch: main
+  dest: ~/.config/fish
 nvim:
   url: %s
   branch: main
+  dest: ~/.config/nvim
 `, missingAgents, fishBare, nvimBare)
 	if err := os.WriteFile(filepath.Join(parentWork, "repos.yaml"), []byte(manifest), 0o600); err != nil {
 		t.Fatalf("write repos.yaml: %v", err)
@@ -1068,7 +1095,7 @@ nvim:
 	runGit(t, parentWork, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "add repos.yaml")
 	runGit(t, parentWork, "push", "origin", "main")
 
-	dataDir := filepath.Join(t.TempDir(), "icon-data")
+	dataDir := filepath.Join(fakeHome, ".config", "icon-data")
 	err := syncConfigData(dataDir, parentBare, true, true, nil)
 	if err == nil {
 		t.Fatalf("expected error when agents sub-repo fails")
@@ -1077,8 +1104,8 @@ nvim:
 		t.Fatalf("expected error to mention agents, got: %v", err)
 	}
 	for _, expected := range []string{
-		filepath.Join(dataDir, "fish", "content.txt"),
-		filepath.Join(dataDir, "nvim", "content.txt"),
+		filepath.Join(fakeHome, ".config", "fish", "content.txt"),
+		filepath.Join(fakeHome, ".config", "nvim", "content.txt"),
 	} {
 		if _, statErr := os.Stat(expected); statErr != nil {
 			t.Fatalf("expected %s to be synced after --force despite agents failure: %v", expected, statErr)

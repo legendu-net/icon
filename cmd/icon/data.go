@@ -101,14 +101,7 @@ func resolveSubRepoTarget(baseDir, name string, cfg repoConfig) (string, error) 
 
 	dest := strings.TrimSpace(cfg.Dest)
 	if dest == "" {
-		if filepath.IsAbs(name) {
-			return "", fmt.Errorf("invalid repo target path %q", name)
-		}
-		dst := filepath.Join(baseDir, name)
-		if !isWithinBase(baseDir, dst, false) {
-			return "", fmt.Errorf("repo target path %q escapes %s", name, baseDir)
-		}
-		return resolveWithinRoot(baseDir, dst, name)
+		return "", fmt.Errorf("repo %q is missing a dest", name)
 	}
 
 	homeDir, err := os.UserHomeDir()
@@ -127,8 +120,8 @@ func resolveSubRepoTarget(baseDir, name string, cfg repoConfig) (string, error) 
 	if err != nil {
 		return "", err
 	}
-	if isWithinBase(resolvedDst, baseDir, true) {
-		return "", fmt.Errorf("repo %q dest %q must not equal or contain %s", name, cfg.Dest, baseDir)
+	if isWithinBase(resolvedDst, baseDir, true) || isWithinBase(baseDir, resolvedDst, true) {
+		return "", fmt.Errorf("repo %q dest %q must not be inside, equal to, or contain %s", name, cfg.Dest, baseDir)
 	}
 	return resolvedDst, nil
 }
@@ -617,7 +610,7 @@ func FetchConfigData(force bool, gitURL string) {
 func data(cmd *cobra.Command, args []string) {
 	force := utils.GetBoolFlag(cmd, "force")
 	// When specific repo names are given with --force, only force-reclone those sub-repos
-	// so other in-tree sub-repos under ~/.config/icon-data are not wiped out.
+	// rather than re-cloning ~/.config/icon-data itself.
 	parentForce := force && len(args) == 0
 	if err := syncConfigData(defaultDataDir, utils.GetStringFlag(cmd, "git-url"), parentForce, force, args); err != nil {
 		log.Fatalf("Failed to sync icon data: %v", err)
