@@ -21,7 +21,7 @@ const (
 	defaultOpenCodeSrcBin    = "~/.opencode/bin/opencode"
 	defaultOpenCodeBinDir    = "~/.local/bin"
 	openCodeServiceName      = "opencode.service"
-	defaultOpenCodeContainer = "jupyterhub-ds"
+	defaultOpenCodeContainer = "agent"
 	openCodeDirPerm          = 0o750
 	openCodeServiceFilePerm  = 0o600
 	parentDirRef             = ".."
@@ -484,7 +484,10 @@ func newOpenCodeCmd() *cobra.Command {
 	cmd.Flags().String(
 		"container",
 		"",
-		"Toolbx container name for opencode.service (auto-defaults to jupyterhub-ds on toolbx/Atomic Linux; pass '' for native).",
+		fmt.Sprintf(
+			"Toolbx container name for opencode.service (auto-defaults to %s on toolbx/Atomic Linux; pass '' for native).",
+			defaultOpenCodeContainer,
+		),
 	)
 	return cmd
 }

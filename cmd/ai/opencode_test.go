@@ -280,13 +280,13 @@ func TestResolveOpenCodeContainer(t *testing.T) {
 }
 
 func TestRenderOpenCodeServiceUnit_ToolbxAndNative(t *testing.T) {
-	toolbxUnit, err := renderOpenCodeServiceUnit("/opt/bin", "jupyterhub-ds")
+	toolbxUnit, err := renderOpenCodeServiceUnit("/opt/bin", "agent")
 	if err != nil {
 		t.Fatalf("render toolbx unit: %v", err)
 	}
 	for _, want := range []string{
-		"Description=OpenCode Service (toolbx: jupyterhub-ds)",
-		"tbx version jupyterhub-ds",
+		"Description=OpenCode Service (toolbx: agent)",
+		"tbx version agent",
 		"%t/opencode-container",
 		"/usr/bin/toolbox run -c $c",
 		"/opt/bin/opencode serve --service",
@@ -334,7 +334,7 @@ func TestInstallOpenCodeService(t *testing.T) {
 	}
 
 	unitPath := filepath.Join(t.TempDir(), "systemd", "user", openCodeServiceName)
-	if err := installOpenCodeService(unitPath, "/opt/bin", "jupyterhub-ds"); err != nil {
+	if err := installOpenCodeService(unitPath, "/opt/bin", "agent"); err != nil {
 		t.Fatalf("installOpenCodeService failed: %v", err)
 	}
 	if _, err := os.Stat(unitPath); err != nil {

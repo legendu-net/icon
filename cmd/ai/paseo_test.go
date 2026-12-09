@@ -87,13 +87,13 @@ func TestResolvePaseoContainer(t *testing.T) {
 }
 
 func TestRenderPaseoServiceUnit_ToolbxAndNative(t *testing.T) {
-	toolbxUnit, err := renderPaseoServiceUnit("/opt/paseo", "jupyterhub-ds")
+	toolbxUnit, err := renderPaseoServiceUnit("/opt/paseo", "agent")
 	if err != nil {
 		t.Fatalf("render toolbx unit: %v", err)
 	}
 	for _, want := range []string{
-		"Description=Paseo Daemon (toolbx: jupyterhub-ds)",
-		"tbx version jupyterhub-ds",
+		"Description=Paseo Daemon (toolbx: agent)",
+		"tbx version agent",
 		"%t/paseo-container",
 		"/usr/bin/toolbox run -c $c",
 		"/opt/paseo/bin/paseo daemon run",
@@ -191,7 +191,7 @@ func TestInstallPaseoService(t *testing.T) {
 	paseoStopUnmanaged = func(_, _ string) { stoppedUnmanaged = true }
 
 	unitPath := filepath.Join(t.TempDir(), "systemd", "user", paseoServiceName)
-	if err := installPaseoService(unitPath, "/opt/paseo", "jupyterhub-ds"); err != nil {
+	if err := installPaseoService(unitPath, "/opt/paseo", "agent"); err != nil {
 		t.Fatalf("installPaseoService failed: %v", err)
 	}
 	if _, err := os.Stat(unitPath); err != nil {

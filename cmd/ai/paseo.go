@@ -20,7 +20,7 @@ const (
 	paseoNPMPackage       = "@getpaseo/cli"
 	defaultPaseoPrefix    = "~/.local"
 	paseoServiceName      = "paseo.service"
-	defaultPaseoContainer = "jupyterhub-ds"
+	defaultPaseoContainer = "agent"
 	paseoDirPerm          = 0o750
 	paseoServiceFilePerm  = 0o600
 	paseoToolboxEnvMarker = "/run/.toolboxenv"
@@ -363,7 +363,10 @@ func newPaseoCmd() *cobra.Command {
 	cmd.Flags().String(
 		"container",
 		"",
-		"Toolbx container name for paseo.service (auto-defaults to jupyterhub-ds on toolbx/Atomic Linux; pass '' for native).",
+		fmt.Sprintf(
+			"Toolbx container name for paseo.service (auto-defaults to %s on toolbx/Atomic Linux; pass '' for native).",
+			defaultPaseoContainer,
+		),
 	)
 	return cmd
 }
