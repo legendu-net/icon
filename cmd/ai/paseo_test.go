@@ -11,6 +11,8 @@ import (
 	"github.com/spf13/cobra"
 )
 
+const systemctlIsActive = "is-active"
+
 func stubPaseoEnv(t *testing.T) {
 	t.Helper()
 	origRun := paseoRunSystemctl
@@ -86,8 +88,71 @@ func TestResolvePaseoContainer(t *testing.T) {
 	}
 }
 
+func TestResolvePaseoServicePrefix(t *testing.T) {
+	tests := []struct {
+		name      string
+		prefix    string
+		prefixSet bool
+		install   bool
+		container string
+		want      string
+	}{
+		{
+			name:      "container default prefix",
+			prefix:    defaultPaseoPrefix,
+			prefixSet: false,
+			container: defaultPaseoContainer,
+			want:      defaultPaseoContainerPrefix,
+		},
+		{
+			name:      "native default prefix",
+			prefix:    defaultPaseoPrefix,
+			prefixSet: false,
+			container: "",
+			want:      defaultPaseoPrefix,
+		},
+		{
+			name:      "install and config preserves install prefix in container",
+			prefix:    defaultPaseoPrefix,
+			prefixSet: false,
+			install:   true,
+			container: defaultPaseoContainer,
+			want:      defaultPaseoPrefix,
+		},
+		{
+			name:      "explicit prefix overrides container default",
+			prefix:    defaultPaseoPrefix,
+			prefixSet: true,
+			container: defaultPaseoContainer,
+			want:      defaultPaseoPrefix,
+		},
+		{
+			name:      "explicit custom prefix with container",
+			prefix:    "/opt/paseo",
+			prefixSet: true,
+			container: defaultPaseoContainer,
+			want:      "/opt/paseo",
+		},
+		{
+			name:      "explicit empty prefix preserved for validation",
+			prefix:    "",
+			prefixSet: true,
+			container: defaultPaseoContainer,
+			want:      "",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := resolvePaseoServicePrefix(tc.prefix, tc.prefixSet, tc.install, tc.container); got != tc.want {
+				t.Fatalf("resolvePaseoServicePrefix(%q, %v, %v, %q) = %q, want %q",
+					tc.prefix, tc.prefixSet, tc.install, tc.container, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestRenderPaseoServiceUnit_ToolbxAndNative(t *testing.T) {
-	toolbxUnit, err := renderPaseoServiceUnit("/opt/paseo", "agent")
+	toolbxUnit, err := renderPaseoServiceUnit(defaultPaseoContainerPrefix, "agent")
 	if err != nil {
 		t.Fatalf("render toolbx unit: %v", err)
 	}
@@ -96,8 +161,8 @@ func TestRenderPaseoServiceUnit_ToolbxAndNative(t *testing.T) {
 		"tbx version agent",
 		"%t/paseo-container",
 		"/usr/bin/toolbox run -c $c",
-		"/opt/paseo/bin/paseo daemon run",
-		"/opt/paseo/bin/paseo daemon stop",
+		"/usr/local/bin/paseo daemon run",
+		"/usr/local/bin/paseo daemon stop",
 		"WantedBy=default.target",
 	} {
 		if !strings.Contains(toolbxUnit, want) {
@@ -182,7 +247,7 @@ func TestInstallPaseoService(t *testing.T) {
 	var calls []string
 	paseoRunSystemctl = func(args ...string) ([]byte, error) {
 		calls = append(calls, strings.Join(args, " "))
-		if len(args) > 0 && args[0] == "is-active" {
+		if len(args) > 0 && args[0] == systemctlIsActive {
 			return nil, errors.New("inactive")
 		}
 		return nil, nil
@@ -377,7 +442,12 @@ func TestRunPaseo_InstallVsInstallAndConfig(t *testing.T) {
 	unitPath := filepath.Join(tmpDir, "systemd", "user", paseoServiceName)
 
 	// -ic should not issue a duplicate try-restart before -c's enable + restart.
-	if err := runPaseo(unitPath, prefix, "", false, true, true, false); err != nil {
+	if err := runPaseo(paseoOptions{
+		unitPath: unitPath,
+		prefix:   prefix,
+		install:  true,
+		config:   true,
+	}); err != nil {
 		t.Fatalf("runPaseo -ic failed: %v", err)
 	}
 	wantIC := []string{
@@ -392,10 +462,159 @@ func TestRunPaseo_InstallVsInstallAndConfig(t *testing.T) {
 
 	// -i alone should issue try-restart when unit exists.
 	calls = nil
-	if err := runPaseo(unitPath, prefix, "", false, true, false, false); err != nil {
+	if err := runPaseo(paseoOptions{
+		unitPath: unitPath,
+		prefix:   prefix,
+		install:  true,
+	}); err != nil {
 		t.Fatalf("runPaseo -i failed: %v", err)
 	}
 	if !slices.Equal(calls, []string{"try-restart paseo.service"}) {
 		t.Fatalf("-i systemctl calls = %v, want [try-restart paseo.service]", calls)
+	}
+}
+
+func TestRunPaseo_ServicePrefixResolution(t *testing.T) {
+	tests := []struct {
+		name              string
+		opts              paseoOptions
+		wantUnitSnippets  []string
+		wantStopPrefix    string
+		wantStopContainer string
+	}{
+		{
+			name: "container default uses /usr/local/bin/paseo",
+			opts: paseoOptions{
+				prefix: defaultPaseoPrefix,
+				config: true,
+			},
+			wantUnitSnippets: []string{
+				"/usr/local/bin/paseo daemon run",
+				"/usr/local/bin/paseo daemon stop",
+			},
+			wantStopPrefix:    defaultPaseoContainerPrefix,
+			wantStopContainer: defaultPaseoContainer,
+		},
+		{
+			name: "explicit prefix overrides container default",
+			opts: paseoOptions{
+				prefix:    defaultPaseoPrefix,
+				prefixSet: true,
+				config:    true,
+			},
+			wantUnitSnippets: []string{
+				"%h/.local/bin/paseo daemon run",
+				"%h/.local/bin/paseo daemon stop",
+			},
+			wantStopPrefix:    defaultPaseoPrefix,
+			wantStopContainer: defaultPaseoContainer,
+		},
+		{
+			name: "install and config uses install prefix in container",
+			opts: paseoOptions{
+				prefix:  defaultPaseoPrefix,
+				install: true,
+				config:  true,
+			},
+			wantUnitSnippets: []string{
+				"%h/.local/bin/paseo daemon run",
+				"%h/.local/bin/paseo daemon stop",
+			},
+			wantStopPrefix:    defaultPaseoPrefix,
+			wantStopContainer: defaultPaseoContainer,
+		},
+		{
+			name: "native override uses home local prefix",
+			opts: paseoOptions{
+				prefix:       defaultPaseoPrefix,
+				container:    "",
+				containerSet: true,
+				config:       true,
+			},
+			wantUnitSnippets: []string{
+				"ExecStart=%h/.local/bin/paseo daemon run",
+				"ExecStop=%h/.local/bin/paseo daemon stop",
+			},
+			wantStopPrefix:    defaultPaseoPrefix,
+			wantStopContainer: "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			stubPaseoEnv(t)
+			t.Setenv("HOME", t.TempDir())
+			paseoDetectLinux = func() bool { return true }
+			paseoDetectInsideTbx = func() bool { return false }
+			paseoDetectAtomicLinux = func() bool { return true }
+			paseoRunNPM = func(_ ...string) error { return nil }
+			paseoRunSystemctl = func(args ...string) ([]byte, error) {
+				if len(args) > 0 && args[0] == systemctlIsActive {
+					return nil, errors.New("inactive")
+				}
+				return nil, nil
+			}
+
+			var stopPrefix, stopContainer string
+			paseoStopUnmanaged = func(prefix, container string) {
+				stopPrefix = prefix
+				stopContainer = container
+			}
+
+			opts := tc.opts
+			opts.unitPath = filepath.Join(t.TempDir(), paseoServiceName)
+			if err := runPaseo(opts); err != nil {
+				t.Fatalf("runPaseo failed: %v", err)
+			}
+			content, err := os.ReadFile(opts.unitPath)
+			if err != nil {
+				t.Fatalf("read unit file: %v", err)
+			}
+			for _, want := range tc.wantUnitSnippets {
+				if !strings.Contains(string(content), want) {
+					t.Fatalf("unit missing %q:\n%s", want, content)
+				}
+			}
+			if stopPrefix != tc.wantStopPrefix || stopContainer != tc.wantStopContainer {
+				t.Fatalf("stopUnmanaged got (%q, %q), want (%q, %q)",
+					stopPrefix, stopContainer, tc.wantStopPrefix, tc.wantStopContainer)
+			}
+		})
+	}
+}
+
+func TestDefaultPaseoStopUnmanaged_HostToContainerSkipsHostStat(t *testing.T) {
+	stubPaseoEnv(t)
+	paseoDetectInsideTbx = func() bool { return false }
+
+	fakeBin := t.TempDir()
+	logFile := filepath.Join(t.TempDir(), "toolbox.args")
+
+	tbxScript := filepath.Join(fakeBin, "tbx")
+	//nolint:gosec // test stub script must be executable
+	if err := os.WriteFile(tbxScript, []byte("#!/bin/sh\necho agent-2026\n"), 0o700); err != nil {
+		t.Fatalf("write fake tbx: %v", err)
+	}
+	toolboxScript := filepath.Join(fakeBin, "toolbox")
+	//nolint:gosec // test stub script must be executable
+	if err := os.WriteFile(
+		toolboxScript,
+		[]byte("#!/bin/sh\nprintf '%s\\n' \"$*\" > \""+logFile+"\"\n"),
+		0o700,
+	); err != nil {
+		t.Fatalf("write fake toolbox: %v", err)
+	}
+	t.Setenv("PATH", fakeBin)
+
+	missingHostPrefix := filepath.Join(t.TempDir(), "container-only-prefix")
+	defaultPaseoStopUnmanaged(missingHostPrefix, "agent")
+
+	gotBytes, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatalf("expected toolbox to be invoked even when binary is absent on host: %v", err)
+	}
+	want := "run -c agent-2026 " + filepath.Join(missingHostPrefix, "bin", "paseo") + " daemon stop"
+	if got := strings.TrimSpace(string(gotBytes)); got != want {
+		t.Fatalf("toolbox args = %q, want %q", got, want)
 	}
 }

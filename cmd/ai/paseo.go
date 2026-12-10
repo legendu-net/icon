@@ -16,15 +16,16 @@ import (
 )
 
 const (
-	paseoBinaryName       = "paseo"
-	paseoNPMPackage       = "@getpaseo/cli"
-	defaultPaseoPrefix    = "~/.local"
-	paseoServiceName      = "paseo.service"
-	defaultPaseoContainer = "agent"
-	paseoDirPerm          = 0o750
-	paseoServiceFilePerm  = 0o600
-	paseoToolboxEnvMarker = "/run/.toolboxenv"
-	paseoToolbxPathEnv    = "%h/.gemini/antigravity-cli/bin:%h/go/bin:%h/.cargo/bin:%h/.local/bin:" +
+	paseoBinaryName             = "paseo"
+	paseoNPMPackage             = "@getpaseo/cli"
+	defaultPaseoPrefix          = "~/.local"
+	defaultPaseoContainerPrefix = "/usr/local"
+	paseoServiceName            = "paseo.service"
+	defaultPaseoContainer       = "agent"
+	paseoDirPerm                = 0o750
+	paseoServiceFilePerm        = 0o600
+	paseoToolboxEnvMarker       = "/run/.toolboxenv"
+	paseoToolbxPathEnv          = "%h/.gemini/antigravity-cli/bin:%h/go/bin:%h/.cargo/bin:%h/.local/bin:" +
 		"/usr/local/cargo/bin:/usr/local/go/bin:/opt/venv/bin:/usr/local/bin:/usr/bin:" +
 		"/usr/lib/jvm/java-25-openjdk/bin"
 )
@@ -80,9 +81,6 @@ func defaultPaseoStopUnmanaged(prefix, container string) {
 		return
 	}
 	binPath := filepath.Join(absPrefix, "bin", paseoBinaryName)
-	if _, err := os.Stat(binPath); err != nil {
-		return
-	}
 	ctx := context.Background()
 	if container != "" && !paseoDetectInsideTbx() {
 		target := container
@@ -97,6 +95,9 @@ func defaultPaseoStopUnmanaged(prefix, container string) {
 			_ = exec.CommandContext(ctx, "toolbox", "run", "-c", target, binPath, "daemon", "stop").Run()
 			return
 		}
+	}
+	if _, err := os.Stat(binPath); err != nil {
+		return
 	}
 	_ = exec.CommandContext(ctx, binPath, "daemon", "stop").Run()
 }
@@ -129,6 +130,13 @@ func resolvePaseoContainer(explicit string, explicitSet bool) (string, error) {
 		return "", fmt.Errorf("invalid container name %q: must match %s", container, paseoValidContainerRe.String())
 	}
 	return container, nil
+}
+
+func resolvePaseoServicePrefix(prefix string, prefixSet, install bool, container string) string {
+	if !prefixSet && !install && container != "" {
+		return defaultPaseoContainerPrefix
+	}
+	return prefix
 }
 
 func paseoSystemdBinPath(prefix string) (string, error) {
@@ -300,34 +308,43 @@ func uninstallPaseoService(unitPath string) error {
 	)
 }
 
-func runPaseo(
-	unitPath, prefix, containerFlag string,
-	containerSet, installFlag, configFlag, uninstallFlag bool,
-) error {
-	if installFlag {
-		if err := installPaseoPackage(prefix); err != nil {
+type paseoOptions struct {
+	unitPath     string
+	prefix       string
+	prefixSet    bool
+	container    string
+	containerSet bool
+	install      bool
+	config       bool
+	uninstall    bool
+}
+
+func runPaseo(opts paseoOptions) error {
+	if opts.install {
+		if err := installPaseoPackage(opts.prefix); err != nil {
 			return err
 		}
-		if !configFlag {
-			if err := restartPaseoServiceIfInstalled(unitPath); err != nil {
+		if !opts.config {
+			if err := restartPaseoServiceIfInstalled(opts.unitPath); err != nil {
 				return err
 			}
 		}
 	}
-	if configFlag {
-		container, err := resolvePaseoContainer(containerFlag, containerSet)
+	if opts.config {
+		container, err := resolvePaseoContainer(opts.container, opts.containerSet)
 		if err != nil {
 			return err
 		}
-		if err := installPaseoService(unitPath, prefix, container); err != nil {
+		servicePrefix := resolvePaseoServicePrefix(opts.prefix, opts.prefixSet, opts.install, container)
+		if err := installPaseoService(opts.unitPath, servicePrefix, container); err != nil {
 			return err
 		}
 	}
-	if uninstallFlag {
-		if err := uninstallPaseoService(unitPath); err != nil {
+	if opts.uninstall {
+		if err := uninstallPaseoService(opts.unitPath); err != nil {
 			return err
 		}
-		if err := uninstallPaseoPackage(prefix); err != nil {
+		if err := uninstallPaseoPackage(opts.prefix); err != nil {
 			return err
 		}
 	}
@@ -336,15 +353,16 @@ func runPaseo(
 
 // Install and configure Paseo CLI.
 func paseo(cmd *cobra.Command, _ []string) {
-	err := runPaseo(
-		paseoServicePath(),
-		utils.GetStringFlag(cmd, "prefix"),
-		utils.GetStringFlag(cmd, "container"),
-		cmd.Flags().Changed("container"),
-		utils.GetBoolFlag(cmd, "install"),
-		utils.GetBoolFlag(cmd, "config"),
-		utils.GetBoolFlag(cmd, "uninstall"),
-	)
+	err := runPaseo(paseoOptions{
+		unitPath:     paseoServicePath(),
+		prefix:       utils.GetStringFlag(cmd, "prefix"),
+		prefixSet:    cmd.Flags().Changed("prefix"),
+		container:    utils.GetStringFlag(cmd, "container"),
+		containerSet: cmd.Flags().Changed("container"),
+		install:      utils.GetBoolFlag(cmd, "install"),
+		config:       utils.GetBoolFlag(cmd, "config"),
+		uninstall:    utils.GetBoolFlag(cmd, "uninstall"),
+	})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -359,7 +377,14 @@ func newPaseoCmd() *cobra.Command {
 	cmd.Flags().BoolP("install", "i", false, "Install or upgrade Paseo CLI (@getpaseo/cli).")
 	cmd.Flags().BoolP("uninstall", "u", false, "Uninstall Paseo CLI and paseo.service.")
 	cmd.Flags().BoolP("config", "c", false, "Configure Paseo CLI (install and enable paseo.service).")
-	cmd.Flags().String("prefix", defaultPaseoPrefix, "npm global prefix directory for Paseo CLI.")
+	cmd.Flags().String(
+		"prefix",
+		defaultPaseoPrefix,
+		fmt.Sprintf(
+			"npm global prefix directory for Paseo CLI (paseo.service defaults to %s when running in a container).",
+			defaultPaseoContainerPrefix,
+		),
+	)
 	cmd.Flags().String(
 		"container",
 		"",
