@@ -2,9 +2,12 @@ package dev
 
 import (
 	"context"
+	"debug/buildinfo"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -14,6 +17,41 @@ import (
 	"golang.org/x/sys/unix"
 	"legendu.net/icon/utils"
 )
+
+const (
+	goBinDir        = "/usr/local/go/bin"
+	golangCiLintBin = "golangci-lint"
+)
+
+var (
+	goBuildVersionRe = regexp.MustCompile(`^\d+\.\d+(?:\.\d+)?(?:(?:rc|beta)\d+)?$`)
+
+	// Package-level seams for unit tests.
+	golangInstallGo          = installGoLang
+	golangInstallLinterToDir = installGoLangCiLintToDir
+	golangReadBuildVersion   = readGoVersionFromBinary
+	golangInstallBin         = installBinaryFile
+)
+
+func parseGoBuildVersion(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("empty Go version in build info")
+	}
+	ver, ok := strings.CutPrefix(trimmed, "go")
+	if !ok || !goBuildVersionRe.MatchString(ver) {
+		return "", fmt.Errorf("unparseable Go version %q in build info", raw)
+	}
+	return ver, nil
+}
+
+func readGoVersionFromBinary(binPath string) (string, error) {
+	info, err := buildinfo.ReadFile(binPath)
+	if err != nil {
+		return "", fmt.Errorf("failed to read Go build info from %q: %w", binPath, err)
+	}
+	return parseGoBuildVersion(info.GoVersion)
+}
 
 func getGolangVersion() (string, error) {
 	url := "https://github.com/golang/go/tags"
@@ -62,17 +100,56 @@ func installGoLang(prefix, ver string) {
 	utils.RunCmd(cmd)
 }
 
-func installGoLangCiLint(prefix, ver string) {
+func installGoLangCiLintToDir(prefix, binDir, ver string) {
 	if ver != "" && !strings.HasPrefix(ver, "v") {
 		ver = "v" + ver
 	}
 	script := "https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/install.sh"
-	cmd := utils.Format(`curl -sSfL {script} | {prefix} sh -s -- -b /usr/local/go/bin {ver}`, map[string]string{
+	cmd := utils.Format(`set -o pipefail; curl -sSfL {script} | {prefix} sh -s -- -b '{binDir}' {ver}`, map[string]string{
 		"script": script,
 		"prefix": prefix,
+		"binDir": binDir,
 		"ver":    ver,
 	})
 	utils.RunCmd(cmd)
+}
+
+func installBinaryFile(prefix, srcBin, dstBin string) {
+	cmd := utils.Format(`{prefix} install -m 0755 '{src}' '{dst}'`, map[string]string{
+		"prefix": prefix,
+		"src":    srcBin,
+		"dst":    dstBin,
+	})
+	utils.RunCmd(cmd)
+}
+
+func installGoAndLinter(prefix, goVer, lintVer string) error {
+	goVer = strings.TrimSpace(goVer)
+	lintVer = strings.TrimSpace(lintVer)
+	if goVer != "" {
+		golangInstallGo(prefix, goVer)
+		golangInstallLinterToDir(prefix, goBinDir, lintVer)
+		return nil
+	}
+
+	tmpDir, err := os.MkdirTemp("", "icon-golangci-lint-*")
+	if err != nil {
+		return fmt.Errorf("creating temporary directory for %s: %w", golangCiLintBin, err)
+	}
+	defer func() { _ = os.RemoveAll(tmpDir) }()
+
+	golangInstallLinterToDir("", tmpDir, lintVer)
+
+	tmpBin := filepath.Join(tmpDir, golangCiLintBin)
+	detectedGoVer, err := golangReadBuildVersion(tmpBin)
+	if err != nil {
+		return fmt.Errorf("detecting Go version from %s binary: %w", golangCiLintBin, err)
+	}
+	log.Printf("Installing Go %s to match %s build version.", detectedGoVer, golangCiLintBin)
+
+	golangInstallGo(prefix, detectedGoVer)
+	golangInstallBin(prefix, tmpBin, filepath.Join(goBinDir, golangCiLintBin))
+	return nil
 }
 
 func installGoPls(prefix string) {
@@ -90,8 +167,13 @@ func golang(cmd *cobra.Command, _ []string) {
 		"/usr/local/bin": unix.W_OK | unix.R_OK,
 	})
 	if utils.GetBoolFlag(cmd, "install") {
-		installGoLang(prefix, utils.GetStringFlag(cmd, "go-version"))
-		installGoLangCiLint(prefix, utils.GetStringFlag(cmd, "golangci-lint-version"))
+		if err := installGoAndLinter(
+			prefix,
+			utils.GetStringFlag(cmd, "go-version"),
+			utils.GetStringFlag(cmd, "golangci-lint-version"),
+		); err != nil {
+			log.Fatal(err)
+		}
 		if utils.GetBoolFlag(cmd, "gopls") {
 			installGoPls(prefix)
 		}
@@ -99,10 +181,9 @@ func golang(cmd *cobra.Command, _ []string) {
 	if utils.GetBoolFlag(cmd, "config") {
 		if utils.IsLinux() {
 			usrLocalBin := "/usr/local/bin"
-			goBin := "/usr/local/go/bin"
-			entries := utils.ReadDir(goBin)
+			entries := utils.ReadDir(goBinDir)
 			for _, entry := range entries {
-				file := filepath.Join(goBin, entry.Name())
+				file := filepath.Join(goBinDir, entry.Name())
 				utils.RemoveAll(filepath.Join(usrLocalBin, filepath.Base(file)))
 				utils.SymlinkIntoDir(file, usrLocalBin)
 			}
@@ -125,7 +206,11 @@ func ConfigGolangCmd(rootCmd *cobra.Command) {
 	golangCmd.Flags().BoolP("install", "i", false, "Install Golang.")
 	golangCmd.Flags().BoolP("uninstall", "u", false, "Uninstall Golang.")
 	golangCmd.Flags().BoolP("config", "c", false, "Configure Golang.")
-	golangCmd.Flags().String("go-version", "", "The version (e.g., 1.25.1) of Golang to install (default: the latest).")
+	golangCmd.Flags().String(
+		"go-version",
+		"",
+		"The version (e.g., 1.25.1) of Golang to install (default: match the Go version golangci-lint was built with).",
+	)
 	golangCmd.Flags().String("golangci-lint-version", "", "The version (e.g., v2.5.0) of golangci-lint to install (default: the latest).")
 	golangCmd.Flags().Bool("gopls", false, "Install gopls (the Go language server) too.")
 	golangCmd.Flags().Bool("no-backup", false, "Do not backup existing configuration files.")
