@@ -79,6 +79,7 @@ var commandConfigs = []func(*cobra.Command){
 	shell.ConfigZellijCmd,
 	virtualization.ConfigKVMCmd,
 	virtualization.ConfigDockerCmd,
+	virtualization.ConfigTbxCmd,
 }
 
 // Execute adds all child commands to the root command and sets flags appropriately.
