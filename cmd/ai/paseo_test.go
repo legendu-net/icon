@@ -158,11 +158,8 @@ func TestRenderPaseoServiceUnit_ToolbxAndNative(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Description=Paseo Daemon (toolbx: agent)",
-		"tbx version agent",
-		"%t/paseo-container",
-		"/usr/bin/toolbox run -c $c",
-		"/usr/local/bin/paseo daemon run",
-		"/usr/local/bin/paseo daemon stop",
+		"ExecStart=/usr/bin/fish -c 'tbx_service start -b agent paseo /usr/local/bin/paseo daemon run'",
+		"ExecStop=/usr/bin/fish -c 'tbx_service stop paseo /usr/local/bin/paseo daemon stop'",
 		"WantedBy=default.target",
 	} {
 		if !strings.Contains(toolbxUnit, want) {
@@ -183,8 +180,8 @@ func TestRenderPaseoServiceUnit_ToolbxAndNative(t *testing.T) {
 			t.Fatalf("native unit missing %q:\n%s", want, nativeUnit)
 		}
 	}
-	if strings.Contains(nativeUnit, "toolbox") {
-		t.Fatalf("native unit should not reference toolbox:\n%s", nativeUnit)
+	if strings.Contains(nativeUnit, "toolbox") || strings.Contains(nativeUnit, "tbx_service") {
+		t.Fatalf("native unit should not reference toolbox or tbx_service:\n%s", nativeUnit)
 	}
 }
 

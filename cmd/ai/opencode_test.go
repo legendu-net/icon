@@ -286,11 +286,8 @@ func TestRenderOpenCodeServiceUnit_ToolbxAndNative(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Description=OpenCode Service (toolbx: agent)",
-		"tbx version agent",
-		"%t/opencode-container",
-		"/usr/bin/toolbox run -c $c",
-		"/opt/bin/opencode serve --service",
-		"/opt/bin/opencode service stop",
+		"ExecStart=/usr/bin/fish -c 'tbx_service start -b agent opencode /opt/bin/opencode serve --service'",
+		"ExecStop=/usr/bin/fish -c 'tbx_service stop opencode /opt/bin/opencode service stop'",
 		"WantedBy=default.target",
 	} {
 		if !strings.Contains(toolbxUnit, want) {
@@ -311,8 +308,8 @@ func TestRenderOpenCodeServiceUnit_ToolbxAndNative(t *testing.T) {
 			t.Fatalf("native unit missing %q:\n%s", want, nativeUnit)
 		}
 	}
-	if strings.Contains(nativeUnit, "toolbox") {
-		t.Fatalf("native unit should not reference toolbox:\n%s", nativeUnit)
+	if strings.Contains(nativeUnit, "toolbox") || strings.Contains(nativeUnit, "tbx_service") {
+		t.Fatalf("native unit should not reference toolbox or tbx_service:\n%s", nativeUnit)
 	}
 }
 

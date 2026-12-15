@@ -26,9 +26,6 @@ const (
 	openCodeServiceFilePerm  = 0o600
 	parentDirRef             = ".."
 	toolboxEnvMarkerPath     = "/run/.toolboxenv"
-	openCodeToolbxPathEnv    = "%h/.gemini/antigravity-cli/bin:%h/go/bin:%h/.cargo/bin:%h/.local/bin:" +
-		"/usr/local/cargo/bin:/usr/local/go/bin:/opt/venv/bin:/usr/local/bin:/usr/bin:" +
-		"/usr/lib/jvm/java-25-openjdk/bin"
 )
 
 var (
@@ -198,11 +195,10 @@ func systemdBinPath(binDir string) (string, error) {
 }
 
 type systemdUnitSpec struct {
-	description   string
-	containerFile string
-	startArgs     string
-	stopArgs      string
-	toolbxPathEnv string
+	description string
+	serviceName string
+	startArgs   string
+	stopArgs    string
 }
 
 func renderSystemdUserUnit(spec *systemdUnitSpec, execBin, container string) (string, error) {
@@ -211,17 +207,12 @@ func renderSystemdUserUnit(spec *systemdUnitSpec, execBin, container string) (st
 	}
 	if container != "" {
 		execStart := fmt.Sprintf(
-			":/usr/bin/fish -c 'set -l c (type -q tbx; and tbx version %s 2>/dev/null; or echo %s); "+
-				"echo -- $c > %%t/%s; "+
-				"exec /usr/bin/toolbox run -c $c /usr/bin/env PATH=%s %s %s'",
-			container, container, spec.containerFile, spec.toolbxPathEnv, execBin, spec.startArgs,
+			"/usr/bin/fish -c 'tbx_service start -b %s %s %s %s'",
+			container, spec.serviceName, execBin, spec.startArgs,
 		)
 		execStop := fmt.Sprintf(
-			":/usr/bin/fish -c 'test -s %%t/%s; or exit 0; "+
-				"set -l c (cat %%t/%s); "+
-				"if contains -- $c (podman ps --format \"{{.Names}}\"); "+
-				"/usr/bin/toolbox run -c $c %s %s; end'",
-			spec.containerFile, spec.containerFile, execBin, spec.stopArgs,
+			"/usr/bin/fish -c 'tbx_service stop %s %s %s'",
+			spec.serviceName, execBin, spec.stopArgs,
 		)
 		return fmt.Sprintf(`[Unit]
 Description=%s (toolbx: %s)
@@ -265,11 +256,10 @@ func renderOpenCodeServiceUnit(binDir, container string) (string, error) {
 		return "", err
 	}
 	return renderSystemdUserUnit(&systemdUnitSpec{
-		description:   "OpenCode Service",
-		containerFile: "opencode-container",
-		startArgs:     "serve --service",
-		stopArgs:      "service stop",
-		toolbxPathEnv: openCodeToolbxPathEnv,
+		description: "OpenCode Service",
+		serviceName: "opencode",
+		startArgs:   "serve --service",
+		stopArgs:    "service stop",
 	}, execBin, container)
 }
 

@@ -25,9 +25,6 @@ const (
 	paseoDirPerm                = 0o750
 	paseoServiceFilePerm        = 0o600
 	paseoToolboxEnvMarker       = "/run/.toolboxenv"
-	paseoToolbxPathEnv          = "%h/.gemini/antigravity-cli/bin:%h/go/bin:%h/.cargo/bin:%h/.local/bin:" +
-		"/usr/local/cargo/bin:/usr/local/go/bin:/opt/venv/bin:/usr/local/bin:/usr/bin:" +
-		"/usr/lib/jvm/java-25-openjdk/bin"
 )
 
 var (
@@ -164,11 +161,10 @@ func renderPaseoServiceUnit(prefix, container string) (string, error) {
 		return "", err
 	}
 	return renderSystemdUserUnit(&systemdUnitSpec{
-		description:   "Paseo Daemon",
-		containerFile: "paseo-container",
-		startArgs:     "daemon run",
-		stopArgs:      "daemon stop",
-		toolbxPathEnv: paseoToolbxPathEnv,
+		description: "Paseo Daemon",
+		serviceName: "paseo",
+		startArgs:   "daemon run",
+		stopArgs:    "daemon stop",
 	}, execBin, container)
 }
 
